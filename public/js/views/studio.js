@@ -1,450 +1,106 @@
-import { api, streamSSE } from '../api.js';
+import { api } from '../api.js';
 import { icon } from '../icons.js';
 import { renderMarkdown } from '../markdown.js';
-import { state } from '../state.js';
+import { state, enabledPluginIds } from '../state.js';
 import {
-  esc, toast, fmtDate, fmtNumber, fmtBytes, openModal, confirmDialog, promptDialog,
-  hero, emptyState, badge, modelSelectHtml, loadingLine, debounce
+  esc, toast, openModal, confirmDialog, promptDialog, emptyState, loadingLine
 } from '../ui.js';
+import { mountHome } from './chat.js';
 
-function crumbs(label) {
-  return `<div class="crumbs"><span>Cuti</span><span class="sep">/</span><span class="current">${esc(label)}</span></div>`;
+function modePlugins(ids) {
+  const enabled = enabledPluginIds();
+  const mcp = enabled.filter((id) => id.startsWith('mcp:'));
+  return [...new Set([...ids, ...mcp])];
 }
 
-function activeProvider() {
-  return state.settings.providers.find((p) => p.id === state.settings.activeProviderId) || state.settings.providers[0];
-}
+const MODES = {
+  ppt: {
+    label: 'PPT',
+    icon: 'presentation',
+    title: '做一份演示',
+    placeholder: '描述主题、听众与页数',
+    pluginIds: modePlugins(['web-search', 'files', 'image-gen', 'ppt-storyline', 'ppt-design', 'ppt-outline', 'ppt-data-story', 'ppt-speaker-notes']),
+    suggestions: [
+      { label: '产品发布', prompt: '做一份 8 页的产品发布演示：从用户痛点出发，给出解决方案、关键数据和行动号召。' },
+      { label: '项目复盘', prompt: '做一份 10 页的项目复盘：目标、结果、偏差原因、经验与下一步。' },
+      { label: '数据汇报', prompt: '做一份数据汇报演示：先写核心结论，再挑选支撑结论的关键数字与图表。' },
+      { label: '极简提案', prompt: '做一份 6 页的极简提案：一句话论点、现状、冲突、方案、证据、行动。' }
+    ]
+  },
+  research: {
+    label: '深度研究',
+    icon: 'microscope',
+    title: '研究一个问题',
+    placeholder: '写下需要系统研究的问题',
+    pluginIds: modePlugins(['web-search', 'web-reader', 'academic-search', 'files', 'code-interpreter', 'research-deep', 'literature-review', 'research-method', 'statistics-review', 'citation-format', 'fact-check']),
+    suggestions: [
+      { label: '行业扫描', prompt: '系统研究一个行业：关键玩家、产品差异、真实需求、商业模式与未来两年的机会。' },
+      { label: '技术评估', prompt: '评估一项技术的成熟度、适用边界、替代方案与落地风险，给出带来源的结论。' },
+      { label: '文献综述', prompt: '围绕一个研究问题做文献综述：方法谱系、主要争议、研究空白与可复现的实验计划。' },
+      { label: '决策备忘', prompt: '为一个重要决策写研究备忘：选项、证据、反方观点、不确定性与建议。' }
+    ]
+  },
+  docs: {
+    label: '文档',
+    icon: 'file-text',
+    title: '写一份文档',
+    placeholder: '描述文档主题、读者与篇幅',
+    pluginIds: modePlugins(['files', 'code-interpreter', 'doc-editor', 'longform-writer', 'summarizer', 'translation']),
+    suggestions: [
+      { label: '产品需求', prompt: '写一份产品需求文档：问题、目标、用户故事、范围、验收标准与风险。' },
+      { label: '技术方案', prompt: '写一份技术方案：约束、架构、接口、数据模型、失败模式与验证计划。' },
+      { label: '长文成稿', prompt: '围绕一个主题写一篇结构完整的长文，先给大纲，再写正文并保存到工作区。' },
+      { label: '文档改写', prompt: '把一份粗糙的草稿改写为清晰、克制、可执行的文档，保留原意。' }
+    ]
+  },
+  images: {
+    label: '图片生成',
+    icon: 'image',
+    title: '生成一张图片',
+    placeholder: '描述画面、构图、光线与风格',
+    pluginIds: modePlugins(['image-gen', 'files', 'image-prompt', 'web-design']),
+    suggestions: [
+      { label: '极简海报', prompt: '生成一张极简海报：大留白、几何构图、克制的两色配色、清晰的视觉重心。' },
+      { label: '产品静物', prompt: '生成一张产品静物图：柔和侧光、干净背景、真实材质、杂志级构图。' },
+      { label: '建筑摄影', prompt: '生成一张建筑摄影：强烈阳光、硬阴影、低视角、几何线条与大面积留白。' },
+      { label: '数据视觉', prompt: '生成一张数据可视化海报：深色背景、细线网格、少量高亮色、编辑设计感。' }
+    ]
+  }
+};
 
-function parseModelValue(value) {
-  const index = String(value || '').indexOf('|');
-  if (index < 0) return { providerId: value, model: '' };
-  return { providerId: value.slice(0, index), model: value.slice(index + 1) };
+async function mountModeHome(ctx, key) {
+  const mode = MODES[key];
+  ctx.setTopbar({
+    left: '',
+    actions: key === 'docs'
+      ? `<a class="top-chip" href="#/docs/editor">${icon('shelf', 14)}<span>文档库</span></a>`
+      : ''
+  });
+  return mountHome(ctx, mode);
 }
-
-/* ==========================================================================
-   PPT
-   ========================================================================== */
 
 export async function mountPpt(ctx) {
-  ctx.setTopbar({ left: crumbs('PPT') });
-  const provider = activeProvider();
-  let decks = [];
-  let current = null;
-  let generating = false;
-  let destroyed = false;
-  let controller = null;
-
-  ctx.view.innerHTML = `<div class="page">
-    ${hero({
-      label: 'Cuti Studio',
-      title: 'PPT',
-      description: '先确定故事线，再生成可播放的演示文件。极简版式、键盘翻页、打印友好，全部保存在本机。',
-      actions: `<button class="btn btn-outline" id="open-studio">${icon('folder-open', 16)}演示文件夹</button>`,
-      extra: `<div class="panel-hero-extra">${badge('故事线', 'outline')}${badge('演示大纲', 'outline')}${badge('数据叙事', 'mint')}${badge('讲稿', 'outline')}</div>`
-    })}
-    <div class="studio-layout">
-      <form class="studio-form" id="ppt-form">
-        <h2>生成一份新演示</h2>
-        ${provider?.type === 'demo' ? `<div class="notice notice-black"><div><div class="notice-title">Demo Studio</div>演示引擎会生成一套极简版式示例。接入模型后，内容会围绕你的主题重新撰写。</div></div>` : ''}
-        <label class="field"><span class="field-label">主题</span><textarea class="input" id="ppt-topic" rows="4" placeholder="例如：为什么本地优先的 AI 工具正在成为知识工作的默认形态"></textarea></label>
-        <label class="field"><span class="field-label">听众（可选）</span><input class="input" id="ppt-audience" placeholder="例如：产品团队 / 投资人 / 学术评审" /></label>
-        <div class="form-grid">
-          <label class="field"><span class="field-label">页数</span>
-            <select class="input" id="ppt-count"><option value="6">6 页</option><option value="8" selected>8 页</option><option value="10">10 页</option><option value="12">12 页</option></select>
-          </label>
-          <label class="field"><span class="field-label">视觉方向</span>
-            <select class="input" id="ppt-style">
-              <option value="minimal">极简黑白</option>
-              <option value="signal">信号粉</option>
-              <option value="editorial">编辑部黄</option>
-              <option value="data">数据青</option>
-            </select>
-          </label>
-        </div>
-        <label class="field"><span class="field-label">模型</span>${modelSelectHtml('ppt-model', provider?.id, provider?.model)}</label>
-        <div class="form-actions"><button class="btn btn-block" type="submit" id="ppt-generate">${icon('sparkles', 16)}生成演示</button></div>
-        <div class="image-note">演示文件会保存到 Studio 工作区 decks/（同时在 data/decks 保留副本）。</div>
-        <div id="ppt-progress"></div>
-      </form>
-      <div class="studio-preview">
-        <div id="ppt-preview">${emptyState({ iconName: 'presentation', title: '还没有选择演示', text: '生成一份新的 PPT，或从历史里打开一份。' })}</div>
-        <div class="section" style="margin-top:8px">
-          <div class="section-head"><div><h2 class="section-title">历史</h2></div><span class="badge badge-outline" id="deck-count">0</span></div>
-          <div class="deck-list" id="deck-list">${loadingLine('读取演示')}</div>
-        </div>
-      </div>
-    </div>
-  </div>`;
-
-  document.getElementById('open-studio')?.addEventListener('click', async () => {
-    try { await api('/api/workspaces/_studio/open', { method: 'POST' }); } catch (err) { toast(err.message, { type: 'error' }); }
-  });
-
-  document.getElementById('ppt-form')?.addEventListener('submit', async (event) => {
-    event.preventDefault();
-    if (generating) return;
-    const topic = document.getElementById('ppt-topic').value.trim();
-    if (!topic) { toast('请填写演示主题', { type: 'error' }); document.getElementById('ppt-topic').focus(); return; }
-    const modelValue = parseModelValue(document.getElementById('ppt-model').value);
-    generating = true;
-    controller = new AbortController();
-    const btn = document.getElementById('ppt-generate');
-    btn.disabled = true;
-    btn.innerHTML = `<span class="loading-square" style="background:#fff"></span>生成中`;
-    renderProgress([], null);
-    try {
-      const progressRoot = document.getElementById('ppt-progress');
-      progressRoot.innerHTML = `<div class="progress-list" id="ppt-progress-list"></div>`;
-      const steps = new Map();
-      const setStep = (step, status, detail = '') => {
-        const existing = steps.get(step) || { step, label: step, status: 'pending', detail: '' };
-        steps.set(step, { ...existing, ...(status ? { status } : {}), ...(detail ? { detail } : {}) });
-        return [...steps.values()];
-      };
-      await streamSSE('/api/studio/ppt', {
-        topic,
-        audience: document.getElementById('ppt-audience').value.trim(),
-        slideCount: Number(document.getElementById('ppt-count').value),
-        style: document.getElementById('ppt-style').value,
-        providerId: modelValue.providerId,
-        model: modelValue.model
-      }, {
-        signal: controller.signal,
-        onEvent: (event, data) => {
-          if (destroyed) return;
-          if (event === 'progress') {
-            const list = setStep(data.step, data.status, data.detail);
-            document.getElementById('ppt-progress-list').innerHTML = progressItems(list);
-          } else if (event === 'done') {
-            current = data.deck;
-            decks = [data.deck, ...decks.filter((d) => d.id !== data.deck.id)];
-            renderDeckList();
-            renderPreview();
-            toast('演示已生成', { type: 'success' });
-          } else if (event === 'error') {
-            document.getElementById('ppt-progress').insertAdjacentHTML('beforeend', `<div class="notice notice-ochre mt-8"><div>${esc(data.message)}</div></div>`);
-          }
-        }
-      });
-    } catch (err) {
-      if (err.name !== 'AbortError' && !destroyed) toast(err.message, { type: 'error' });
-    } finally {
-      generating = false;
-      if (!destroyed) {
-        btn.disabled = false;
-        btn.innerHTML = `${icon('sparkles', 16)}生成演示`;
-      }
-    }
-  });
-
-  function renderProgress(list) {
-    const root = document.getElementById('ppt-progress');
-    if (!root) return;
-    root.innerHTML = list?.length ? `<div class="progress-list mt-8">${progressItems(list)}</div>` : '';
-  }
-
-  function renderDeckList() {
-    const root = document.getElementById('deck-list');
-    if (!root) return;
-    document.getElementById('deck-count').textContent = String(decks.length);
-    if (!decks.length) {
-      root.innerHTML = `<div class="deck-item"><div class="deck-item-main"><div class="deck-item-title">还没有演示</div><div class="deck-item-meta">从左侧生成第一份</div></div></div>`;
-      return;
-    }
-    root.innerHTML = decks.map((deck) => `<div class="deck-item ${current?.id === deck.id ? 'active' : ''}">
-      <button class="icon-btn" data-deck-open="${esc(deck.id)}" title="预览">${icon('presentation', 16)}</button>
-      <div class="deck-item-main">
-        <div class="deck-item-title">${esc(deck.title)}</div>
-        <div class="deck-item-meta">${deck.slideCount} 页 · ${esc(deck.model || '')} · ${esc(fmtDate(deck.createdAt))}${deck.demo ? ' · demo' : ''}</div>
-      </div>
-      <button class="icon-btn" data-deck-del="${esc(deck.id)}" title="删除" aria-label="删除">${icon('trash', 15)}</button>
-    </div>`).join('');
-    root.querySelectorAll('[data-deck-open]').forEach((btn) => btn.addEventListener('click', () => {
-      current = decks.find((d) => d.id === btn.dataset.deckOpen);
-      renderPreview();
-      renderDeckList();
-    }));
-    root.querySelectorAll('[data-deck-del]').forEach((btn) => btn.addEventListener('click', async () => {
-      const deck = decks.find((d) => d.id === btn.dataset.deckDel);
-      if (!deck) return;
-      const ok = await confirmDialog({ title: `删除「${deck.title}」`, message: '演示文件会从本机删除。', confirmLabel: '删除', danger: true });
-      if (!ok) return;
-      try {
-        await api(`/api/decks/${deck.id}`, { method: 'DELETE' });
-        decks = decks.filter((d) => d.id !== deck.id);
-        if (current?.id === deck.id) { current = null; renderPreview(); }
-        renderDeckList();
-      } catch (err) { toast(err.message, { type: 'error' }); }
-    }));
-  }
-
-  function renderPreview() {
-    const root = document.getElementById('ppt-preview');
-    if (!root) return;
-    if (!current) {
-      root.innerHTML = emptyState({ iconName: 'presentation', title: '还没有选择演示', text: '生成一份新的 PPT，或从历史里打开一份。' });
-      return;
-    }
-    root.innerHTML = `<div class="preview-frame">
-      <iframe src="/api/decks/${esc(current.id)}" title="${esc(current.title)}" loading="lazy"></iframe>
-      <div class="preview-bar">
-        <div>
-          <div class="deck-item-title">${esc(current.title)}</div>
-          <div class="preview-meta">${current.slideCount} 页 · ${esc(current.style || 'minimal')} · ${esc(current.provider || '')}</div>
-        </div>
-        <div class="preview-actions">
-          <a class="btn btn-outline btn-sm" href="/api/decks/${esc(current.id)}" target="_blank" rel="noopener">${icon('external', 14)}新窗口</a>
-          <a class="btn btn-outline btn-sm" href="/api/decks/${esc(current.id)}?download=1">${icon('download', 14)}下载</a>
-        </div>
-      </div>
-    </div>`;
-  }
-
-  async function loadDecks() {
-    try {
-      const data = await api('/api/decks');
-      decks = data.items || [];
-      current = decks[0] || null;
-      renderDeckList();
-      renderPreview();
-    } catch (err) {
-      document.getElementById('deck-list').innerHTML = `<div class="notice notice-ochre"><div>${esc(err.message)}</div></div>`;
-    }
-  }
-  await loadDecks();
-  return () => {
-    destroyed = true;
-    try { controller?.abort(); } catch { /* noop */ }
-  };
+  return mountModeHome(ctx, 'ppt');
 }
-
-function progressItems(list) {
-  return list.map((item) => `<div class="progress-item ${item.status || 'pending'}">
-    <span class="progress-mark">${item.status === 'done' ? '✓' : item.status === 'error' ? '!' : item.status === 'running' ? '' : '·'}</span>
-    <div><div class="progress-label">${esc(item.label || item.step)}</div>${item.detail ? `<div class="progress-detail">${esc(item.detail)}</div>` : ''}</div>
-  </div>`).join('');
-}
-
-/* ==========================================================================
-   Deep research
-   ========================================================================== */
 
 export async function mountResearch(ctx) {
-  ctx.setTopbar({ left: crumbs('深度研究') });
-  const provider = activeProvider();
-  let reports = [];
-  let current = null;
-  let currentContent = '';
-  let generating = false;
-  let destroyed = false;
-  let controller = null;
-
-  ctx.view.innerHTML = `<div class="page">
-    ${hero({
-      label: 'Deep research',
-      title: '深度研究',
-      description: '把一个问题拆成子问题，检索来源、交叉验证，最后写出带引用的报告。报告与工作区文件都保存在本机。',
-      actions: `<button class="btn btn-outline" id="open-research-folder">${icon('folder-open', 16)}报告文件夹</button>`,
-      extra: `<div class="panel-hero-extra">${badge('研究设计', 'outline')}${badge('文献综述', 'outline')}${badge('统计审查', 'mint')}${badge('引用核对', 'outline')}</div>`
-    })}
-    <div class="studio-layout">
-      <div>
-        <form class="studio-form" id="research-form">
-          <h2>发起一次研究</h2>
-          ${provider?.type === 'demo' ? `<div class="notice notice-black"><div><div class="notice-title">Demo Research</div>演示引擎会生成一份结构示例，不联网、不伪造引用。接入模型后会真实检索来源。</div></div>` : ''}
-          <label class="field"><span class="field-label">研究问题</span><textarea class="input" id="research-query" rows="5" placeholder="写一个有边界的问题，例如：2025 年之后，本地优先 AI 工具在知识工作中的真实采用障碍是什么？"></textarea></label>
-          <div class="field"><span class="field-label">研究深度</span>
-            <div class="segmented" id="research-depth">
-              <button type="button" data-depth="quick">快速 · 3 个子问题</button>
-              <button type="button" class="active" data-depth="standard">标准 · 4 个</button>
-              <button type="button" data-depth="deep">深度 · 6 个</button>
-            </div>
-          </div>
-          <label class="field"><span class="field-label">模型</span>${modelSelectHtml('research-model', provider?.id, provider?.model)}</label>
-          <div class="form-actions"><button class="btn btn-block" type="submit" id="research-generate">${icon('microscope', 16)}开始研究</button></div>
-          <div class="image-note">标准模式通常需要 5–15 次检索与 1 次长文生成。</div>
-          <div id="research-progress"></div>
-        </form>
-        <div class="section" style="margin-top:32px">
-          <div class="section-head"><div><h2 class="section-title">历史报告</h2></div><span class="badge badge-outline" id="research-count">0</span></div>
-          <div class="history-rail" id="research-list">${loadingLine('读取报告')}</div>
-        </div>
-      </div>
-      <div class="studio-preview" id="research-preview">
-        ${emptyState({ iconName: 'microscope', title: '等待研究问题', text: '左侧输入问题并开始，研究过程会显示在这里。' })}
-      </div>
-    </div>
-  </div>`;
-
-  let depth = 'standard';
-  document.querySelectorAll('#research-depth button').forEach((btn) => btn.addEventListener('click', () => {
-    depth = btn.dataset.depth;
-    document.querySelectorAll('#research-depth button').forEach((b) => b.classList.toggle('active', b === btn));
-  }));
-  document.getElementById('open-research-folder')?.addEventListener('click', async () => {
-    try { await api('/api/workspaces/_studio/open', { method: 'POST' }); } catch (err) { toast(err.message, { type: 'error' }); }
-  });
-
-  document.getElementById('research-form')?.addEventListener('submit', async (event) => {
-    event.preventDefault();
-    if (generating) return;
-    const query = document.getElementById('research-query').value.trim();
-    if (!query) { toast('请填写研究问题', { type: 'error' }); document.getElementById('research-query').focus(); return; }
-    const modelValue = parseModelValue(document.getElementById('research-model').value);
-    generating = true;
-    controller = new AbortController();
-    const btn = document.getElementById('research-generate');
-    btn.disabled = true;
-    btn.innerHTML = `<span class="loading-square" style="background:#fff"></span>研究中`;
-    const progressRoot = document.getElementById('research-progress');
-    const steps = new Map();
-    const initial = [
-      { step: 'plan', label: '拆解研究问题', status: 'pending' },
-      { step: 'search', label: '检索来源', status: 'pending' },
-      { step: 'synthesize', label: '交叉验证与写作', status: 'pending' },
-      { step: 'file', label: '保存报告', status: 'pending' }
-    ];
-    for (const step of initial) steps.set(step.step, step);
-    progressRoot.innerHTML = `<div class="progress-list">${progressItems([...steps.values()])}</div>`;
-    document.getElementById('research-preview').innerHTML = `<div class="flat-card">${loadingLine('研究进行中')}</div>`;
-    try {
-      await streamSSE('/api/studio/research', {
-        query,
-        depth,
-        providerId: modelValue.providerId,
-        model: modelValue.model
-      }, {
-        signal: controller.signal,
-        onEvent: async (event, data) => {
-          if (destroyed) return;
-          if (event === 'progress') {
-            const existing = steps.get(data.step) || { step: data.step, label: data.step, status: 'pending' };
-            steps.set(data.step, { ...existing, label: data.label || existing.label, status: data.status || existing.status, detail: data.detail || existing.detail || '' });
-            progressRoot.innerHTML = `<div class="progress-list">${progressItems([...steps.values()])}</div>`;
-          } else if (event === 'done') {
-            current = data.report;
-            reports = [data.report, ...reports.filter((r) => r.id !== data.report.id)];
-            renderResearchList();
-            await loadReport(data.report.id);
-            toast('研究报告已生成', { type: 'success' });
-          } else if (event === 'error') {
-            progressRoot.insertAdjacentHTML('beforeend', `<div class="notice notice-ochre mt-8"><div>${esc(data.message)}</div></div>`);
-            document.getElementById('research-preview').innerHTML = `<div class="notice notice-ochre"><div><div class="notice-title">Research failed</div>${esc(data.message)}</div></div>`;
-          }
-        }
-      });
-    } catch (err) {
-      if (err.name !== 'AbortError' && !destroyed) {
-        toast(err.message, { type: 'error' });
-        document.getElementById('research-preview').innerHTML = `<div class="notice notice-ochre"><div>${esc(err.message)}</div></div>`;
-      }
-    } finally {
-      generating = false;
-      if (!destroyed) {
-        btn.disabled = false;
-        btn.innerHTML = `${icon('microscope', 16)}开始研究`;
-      }
-    }
-  });
-
-  async function loadReport(id) {
-    const data = await api(`/api/research/${id}`);
-    current = data.item;
-    currentContent = data.content || '';
-    renderReport();
-  }
-
-  function renderReport() {
-    const root = document.getElementById('research-preview');
-    if (!root) return;
-    if (!current) {
-      root.innerHTML = emptyState({ iconName: 'microscope', title: '等待研究问题', text: '左侧输入问题并开始，研究过程会显示在这里。' });
-      return;
-    }
-    const content = currentContent.replace(/^#\s+.*\n+/, '');
-    root.innerHTML = `<article class="flat-card">
-      <div class="eyebrow">Research report${current.demo ? ' · demo' : ''}</div>
-      <h2 class="section-title" style="font-size:32px;margin-top:12px">${esc(current.title)}</h2>
-      <div class="report-meta">
-        ${badge(current.effort || 'standard', 'outline')}
-        ${badge(current.demo ? '演示数据' : '已检索', current.demo ? 'yellow' : 'mint')}
-        <span class="mini">${esc(current.model || '')} · ${esc(fmtDate(current.createdAt))} · ${fmtNumber(current.wordCount || currentContent.length)} 字符</span>
-      </div>
-      <div class="form-actions" style="margin-bottom:24px">
-        <a class="btn btn-outline btn-sm" href="/api/research/${esc(current.id)}/raw?download=1">${icon('download', 14)}下载 Markdown</a>
-        <button class="btn btn-ghost btn-sm" id="copy-report">${icon('copy', 14)}复制全文</button>
-      </div>
-      <div class="report">${renderMarkdown(content)}</div>
-      ${current.sources?.length ? `<div class="sources-list">
-        ${current.sources.map((source, index) => `<div class="source-row"><span class="source-index">[${index + 1}]</span><a href="${esc(source.url)}" target="_blank" rel="noopener noreferrer">${esc(source.title)}</a></div>`).join('')}
-      </div>` : `<div class="notice mt-24"><div>${current.demo ? '演示模式没有联网，因此没有真实来源。' : '本次研究没有获得可引用的来源；报告中的判断请自行核实。'}</div></div>`}
-    </article>`;
-    document.getElementById('copy-report')?.addEventListener('click', async () => {
-      try {
-        await navigator.clipboard.writeText(currentContent);
-        toast('报告已复制', { type: 'success' });
-      } catch { toast('复制失败', { type: 'error' }); }
-    });
-  }
-
-  function renderResearchList() {
-    const root = document.getElementById('research-list');
-    if (!root) return;
-    document.getElementById('research-count').textContent = String(reports.length);
-    if (!reports.length) {
-      root.innerHTML = `<div class="flat-card mini">还没有报告。完成一次研究后会显示在这里。</div>`;
-      return;
-    }
-    root.innerHTML = reports.map((report) => `<button class="history-rail-item ${current?.id === report.id ? 'active' : ''}" data-report="${esc(report.id)}">
-      <div class="history-rail-title">${esc(report.title)}</div>
-      <div class="history-rail-meta">${esc(report.effort || '')} · ${esc(relativeShort(report.createdAt))}${report.demo ? ' · demo' : ''}</div>
-    </button>`).join('');
-    root.querySelectorAll('[data-report]').forEach((btn) => btn.addEventListener('click', async () => {
-      try {
-        await loadReport(btn.dataset.report);
-        renderResearchList();
-        document.getElementById('research-preview').scrollIntoView({ behavior: 'smooth', block: 'start' });
-      } catch (err) { toast(err.message, { type: 'error' }); }
-    }));
-  }
-
-  async function loadReports() {
-    try {
-      const data = await api('/api/research');
-      reports = data.items || [];
-      renderResearchList();
-      if (reports[0]) {
-        current = reports[0];
-        await loadReport(reports[0].id);
-        renderResearchList();
-      }
-    } catch (err) {
-      document.getElementById('research-list').innerHTML = `<div class="notice notice-ochre"><div>${esc(err.message)}</div></div>`;
-    }
-  }
-
-  await loadReports();
-  return () => {
-    destroyed = true;
-    try { controller?.abort(); } catch { /* noop */ }
-  };
+  return mountModeHome(ctx, 'research');
 }
 
-function relativeShort(iso) {
-  const diff = Date.now() - new Date(iso).getTime();
-  if (Number.isNaN(diff)) return '';
-  const h = Math.floor(diff / 3600000);
-  if (h < 1) return '刚刚';
-  if (h < 24) return `${h} 小时前`;
-  return `${Math.floor(h / 24)} 天前`;
+export async function mountDocs(ctx) {
+  return mountModeHome(ctx, 'docs');
+}
+
+export async function mountImages(ctx) {
+  return mountModeHome(ctx, 'images');
 }
 
 /* ==========================================================================
-   Documents
+   Document editor
    ========================================================================== */
 
-export async function mountDocs(ctx) {
-  ctx.setTopbar({ left: crumbs('文档') });
+export async function mountDocsEditor(ctx) {
+  ctx.setTopbar({ left: '' });
   const scopeFromQuery = ctx.query.get('scope');
   let scope = scopeFromQuery || '_studio';
   let files = [];
@@ -454,20 +110,18 @@ export async function mountDocs(ctx) {
   let saveTimer = null;
   let previewMode = false;
 
-  ctx.view.innerHTML = `<div class="page">
-    ${hero({
-      label: 'Markdown studio',
-      title: '文档',
-      description: '在对话工作区里直接写 Markdown。左侧选择文件，中间编辑，右侧预览；自动保存，随时下载。',
-      actions: `<button class="btn btn-outline" id="open-doc-folder">${icon('folder-open', 16)}工作区</button>
-        <button class="btn" id="new-doc">${icon('fileplus', 16)}新建文档</button>`
-    })}
+  ctx.view.innerHTML = `<div class="page docs-page">
+    <div class="page-head">
+      <h1 class="page-title">文档库</h1>
+      <div class="page-actions">
+        <button class="btn btn-ghost btn-sm" id="open-doc-folder">${icon('folder-open', 15)}工作区</button>
+        <button class="btn btn-sm" id="new-doc">${icon('fileplus', 15)}新建</button>
+      </div>
+    </div>
     <div class="docs-layout ${previewMode ? 'show-preview' : ''}" id="docs-layout">
       <aside class="doc-side">
         <div class="doc-side-head">
-          <label class="field"><span class="field-label">工作区</span>
-            <select class="input input-sm" id="doc-scope">${scopeOptions(scope)}</select>
-          </label>
+          <select class="input input-sm" id="doc-scope" aria-label="工作区">${scopeOptions(scope)}</select>
         </div>
         <div class="doc-list" id="doc-list">${loadingLine('读取文档')}</div>
         <div class="doc-status"><span id="doc-list-status">—</span><span>Markdown</span></div>
@@ -485,10 +139,10 @@ export async function mountDocs(ctx) {
           <button class="icon-btn" data-insert="code" title="代码块">${icon('code', 15)}</button>
           <button class="icon-btn" data-insert="link" title="链接">${icon('link', 15)}</button>
           <span class="spacer"></span>
-          <button class="icon-btn" id="toggle-preview" title="切换预览">${icon('eye', 15)}</button>
+          <button class="icon-btn" id="toggle-preview" title="预览">${icon('eye', 15)}</button>
           <button class="icon-btn" id="save-doc" title="保存">${icon('save', 15)}</button>
         </div>
-        <textarea class="doc-textarea" id="doc-editor" spellcheck="false" placeholder="选择或新建一个 Markdown 文档。"></textarea>
+        <textarea class="doc-textarea" id="doc-editor" spellcheck="false" placeholder="选择或新建一个文档"></textarea>
         <div class="doc-status"><span id="doc-meta">—</span><span id="doc-save-status">—</span></div>
       </section>
       <section class="doc-pane doc-preview-pane">
@@ -498,7 +152,7 @@ export async function mountDocs(ctx) {
           <button class="icon-btn" id="close-preview" title="返回编辑">${icon('edit', 15)}</button>
         </div>
         <div class="doc-preview" id="doc-preview">
-          ${emptyState({ iconName: 'file', title: '没有打开的文档', text: '在左侧选择一个 Markdown 文件。' })}
+          ${emptyState({ iconName: 'file', title: '没有打开的文档', text: '' })}
         </div>
       </section>
     </div>
@@ -516,7 +170,7 @@ export async function mountDocs(ctx) {
   scopeEl.addEventListener('change', async () => {
     await saveCurrent();
     scope = scopeEl.value;
-    history.replaceState(null, '', `#/docs?scope=${encodeURIComponent(scope)}`);
+    history.replaceState(null, '', `#/docs/editor?scope=${encodeURIComponent(scope)}`);
     await loadFiles();
   });
 
@@ -594,7 +248,7 @@ export async function mountDocs(ctx) {
         || files.find((f) => f.path === current.path)
         || files[0];
       if (target) await openFile(target.path);
-      else clearEditor(`这个工作区还没有 Markdown 文档。点击右上角新建。`);
+      else clearEditor('这个工作区还没有 Markdown 文档');
     } catch (err) {
       listEl.innerHTML = `<div class="notice notice-ochre"><div>${esc(err.message)}</div></div>`;
     }
@@ -602,7 +256,7 @@ export async function mountDocs(ctx) {
 
   function renderFileList() {
     if (!files.length) {
-      listEl.innerHTML = `<div class="doc-empty">暂无 Markdown 文档。</div>`;
+      listEl.innerHTML = `<div class="doc-empty">暂无文档</div>`;
       return;
     }
     listEl.innerHTML = files.map((file) => `<button class="doc-item ${current.path === file.path ? 'active' : ''}" data-doc="${esc(file.path)}">
@@ -648,7 +302,7 @@ export async function mountDocs(ctx) {
     nameEl.textContent = '未选择文档';
     meta.textContent = '—';
     setSaveStatus('—');
-    preview.innerHTML = emptyState({ iconName: 'fileplus', title: '没有打开的文档', text: message });
+    preview.innerHTML = emptyState({ iconName: 'fileplus', title: '没有打开的文档', text: '' });
     renderFileList();
   }
 
@@ -661,13 +315,12 @@ export async function mountDocs(ctx) {
 
   function setSaveStatus(text) {
     saveStatus.textContent = text;
-    saveStatus.classList.toggle('mini', true);
   }
 
   function renderPreview() {
     preview.innerHTML = current.content.trim()
       ? renderMarkdown(current.content)
-      : emptyState({ iconName: 'file', title: '空白文档', text: '在左侧开始写。' });
+      : emptyState({ iconName: 'file', title: '空白文档', text: '' });
   }
 
   function scheduleSave() {
@@ -682,7 +335,7 @@ export async function mountDocs(ctx) {
     }
     clearTimeout(saveTimer);
     try {
-      setSaveStatus('保存中…');
+      setSaveStatus('保存中');
       await api(`/api/workspaces/${encodeURIComponent(scope)}/file?path=${encodeURIComponent(current.path)}`, {
         method: 'PUT',
         body: { content: current.content }
@@ -700,7 +353,7 @@ export async function mountDocs(ctx) {
   }
 
   async function deleteFile(path) {
-    const ok = await confirmDialog({ title: `删除文档「${path}」`, message: '文件会从工作区中删除，无法撤销。', confirmLabel: '删除', danger: true });
+    const ok = await confirmDialog({ title: `删除「${path}」`, message: '文件会从工作区中删除。', confirmLabel: '删除', danger: true });
     if (!ok) return;
     try {
       await api(`/api/workspaces/${encodeURIComponent(scope)}/file?path=${encodeURIComponent(path)}`, { method: 'DELETE' });
@@ -714,7 +367,7 @@ export async function mountDocs(ctx) {
   }
 
   function insertSnippet(kind) {
-    if (!current.path) { toast('先创建或选择一个文档', { type: 'default' }); return; }
+    if (!current.path) { toast('先选择或新建一个文档', { type: 'default' }); return; }
     const start = editor.selectionStart;
     const end = editor.selectionEnd;
     const selected = editor.value.slice(start, end);
@@ -752,153 +405,4 @@ export async function mountDocs(ctx) {
       }).catch(() => {});
     }
   };
-}
-
-/* ==========================================================================
-   Images
-   ========================================================================== */
-
-export async function mountImages(ctx) {
-  ctx.setTopbar({ left: crumbs('图片生成') });
-  const provider = activeProvider();
-  let images = [];
-  let generating = false;
-  let destroyed = false;
-
-  ctx.view.innerHTML = `<div class="page">
-    ${hero({
-      label: 'Cuti Studio',
-      title: '图片生成',
-      description: '把想法变成图像。调用兼容的 /images/generations 接口，结果直接保存到 Studio 工作区；演示模式会生成本地极简构图。',
-      actions: `<button class="btn btn-outline" id="open-image-folder">${icon('folder-open', 16)}图片文件夹</button>`
-    })}
-    <form class="image-form" id="image-form">
-      <label class="field"><span class="field-label">提示词</span>
-        <textarea class="input" id="image-prompt" rows="3" placeholder="描述主体、构图、光线、材质、色彩、风格与画面比例。不要只写一个词。"></textarea>
-      </label>
-      <div class="row-8">
-        <button type="button" class="filter-chip" data-prompt="黑白极简的海报，四块几何色块，粗体无衬线字，强对比，直角构图">黑白海报</button>
-        <button type="button" class="filter-chip" data-prompt="一张两色摄影风格的建筑照片，强烈的阳光与硬阴影，极简构图">两色建筑</button>
-        <button type="button" class="filter-chip" data-prompt="极简产品静物，白色背景，一个黑色几何物体，柔和但清晰的光线">产品静物</button>
-        <button type="button" class="filter-chip" data-prompt="未来感的数据可视化海报，黑色背景，薄荷绿与粉色线条，严格网格">数据海报</button>
-      </div>
-      <div class="image-form-row">
-        <label class="field"><span class="field-label">提供商</span>
-          <select class="input" id="image-provider">${state.settings.providers.map((p) => `<option value="${esc(p.id)}" ${p.id === provider?.id ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}</select>
-        </label>
-        <label class="field"><span class="field-label">图片模型（可选）</span>
-          <input class="input" id="image-model" placeholder="${esc(provider?.imageModel || '默认使用接口支持的模型')}" />
-        </label>
-        <label class="field"><span class="field-label">尺寸</span>
-          <select class="input" id="image-size">
-            <option value="1024x1024">1 : 1 · 1024</option>
-            <option value="1536x1024">3 : 2 · 1536</option>
-            <option value="1024x1536">2 : 3 · 1024</option>
-          </select>
-        </label>
-        <label class="field"><span class="field-label">数量</span>
-          <select class="input" id="image-count"><option>1</option><option>2</option><option>3</option><option>4</option></select>
-        </label>
-        <button class="btn" type="submit" id="image-generate">${icon('image', 16)}生成图片</button>
-      </div>
-      ${provider?.type === 'demo' ? `<div class="image-note">当前为演示模式：会生成可预览的 SVG 构图，不消耗外部图片额度。接入真实提供商后使用 /images/generations。</div>` : ''}
-      <div id="image-status"></div>
-    </form>
-
-    <div class="section" style="margin-top:40px">
-      <div class="section-head"><div><h2 class="section-title">Studio 图片</h2><p class="section-desc">保存在 Studio 工作区 images/ 文件夹。</p></div><span class="badge badge-outline" id="image-count-label">0</span></div>
-      <div class="image-grid" id="image-grid">${loadingLine('读取图片')}</div>
-    </div>
-  </div>`;
-
-  document.getElementById('open-image-folder')?.addEventListener('click', async () => {
-    try { await api('/api/workspaces/_studio/open', { method: 'POST' }); } catch (err) { toast(err.message, { type: 'error' }); }
-  });
-  document.querySelectorAll('[data-prompt]').forEach((btn) => btn.addEventListener('click', () => {
-    document.getElementById('image-prompt').value = btn.dataset.prompt;
-    document.getElementById('image-prompt').focus();
-  }));
-
-  document.getElementById('image-form')?.addEventListener('submit', async (event) => {
-    event.preventDefault();
-    if (generating) return;
-    const prompt = document.getElementById('image-prompt').value.trim();
-    if (!prompt) { toast('先写一段提示词', { type: 'error' }); document.getElementById('image-prompt').focus(); return; }
-    generating = true;
-    const btn = document.getElementById('image-generate');
-    btn.disabled = true;
-    btn.innerHTML = `<span class="loading-square" style="background:#fff"></span>生成中`;
-    const status = document.getElementById('image-status');
-    status.innerHTML = `<div class="notice mt-8"><div>正在调用图片接口。通常需要 10–60 秒。</div></div>`;
-    try {
-      const data = await api('/api/studio/images', {
-        method: 'POST',
-        body: {
-          prompt,
-          providerId: document.getElementById('image-provider').value,
-          model: document.getElementById('image-model').value.trim(),
-          size: document.getElementById('image-size').value,
-          count: Number(document.getElementById('image-count').value),
-          scope: '_studio'
-        }
-      });
-      status.innerHTML = `<div class="notice mt-8"><div><div class="notice-title">完成</div>${esc(data.note || '图片已生成并保存。')}</div></div>`;
-      await loadImages();
-      toast('图片已生成', { type: 'success' });
-    } catch (err) {
-      if (!destroyed) {
-        status.innerHTML = `<div class="notice notice-ochre mt-8"><div>${esc(err.message)}</div></div>`;
-        toast(err.message, { type: 'error' });
-      }
-    } finally {
-      generating = false;
-      if (!destroyed) {
-        btn.disabled = false;
-        btn.innerHTML = `${icon('image', 16)}生成图片`;
-      }
-    }
-  });
-
-  async function loadImages() {
-    try {
-      const data = await api('/api/images?scope=_studio');
-      images = data.items || [];
-      renderImages();
-    } catch (err) {
-      document.getElementById('image-grid').innerHTML = `<div class="notice notice-ochre"><div>${esc(err.message)}</div></div>`;
-    }
-  }
-
-  function renderImages() {
-    const grid = document.getElementById('image-grid');
-    if (!grid) return;
-    document.getElementById('image-count-label').textContent = String(images.length);
-    if (!images.length) {
-      grid.innerHTML = emptyState({ iconName: 'image', title: '还没有图片', text: '写一段具体的提示词，生成第一张。' });
-      return;
-    }
-    grid.innerHTML = images.map((image) => `<div class="image-card">
-      <button type="button" data-image-open="${esc(image.url)}" data-image-name="${esc(image.name)}" aria-label="放大 ${esc(image.name)}">
-        <img src="${esc(image.url)}" alt="${esc(image.name)}" loading="lazy" />
-      </button>
-      <div class="image-card-meta">
-        <span class="name" title="${esc(image.name)}">${esc(image.name)}</span>
-        <span class="mini">${fmtBytes(image.size)}</span>
-      </div>
-    </div>`).join('');
-    grid.querySelectorAll('[data-image-open]').forEach((btn) => btn.addEventListener('click', () => {
-      openModal({
-        title: btn.dataset.imageName,
-        wide: true,
-        body: `<div class="file-viewer"><img src="${esc(btn.dataset.imageOpen)}" alt="${esc(btn.dataset.imageName)}" /></div>`,
-        actions: [
-          { label: '下载', variant: 'outline', onClick: () => { window.open(`${btn.dataset.imageOpen}&download=1`, '_blank'); } },
-          { label: '关闭', variant: 'primary' }
-        ]
-      });
-    }));
-  }
-
-  await loadImages();
-  return () => { destroyed = true; };
 }

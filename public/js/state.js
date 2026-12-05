@@ -20,7 +20,8 @@ export const state = {
     providerId: '',
     model: '',
     pluginIds: null,
-    files: []
+    files: [],
+    thinking: 'standard'
   }
 };
 
@@ -62,13 +63,24 @@ export function draftPlugins() {
   return enabledPluginIds();
 }
 
+export const THINKING_LEVELS = [
+  { id: 'fast', label: '快速', hint: '直接给结论' },
+  { id: 'standard', label: '标准', hint: '平衡深度与速度' },
+  { id: 'deep', label: '极致', hint: '深入拆解与验证' }
+];
+
+export function thinkingById(id) {
+  return THINKING_LEVELS.find((item) => item.id === id) || THINKING_LEVELS[1];
+}
+
 export function resetDraft() {
   const settings = state.settings;
   state.draft = {
     providerId: settings?.activeProviderId || '',
     model: settings?.activeModel || '',
     pluginIds: enabledPluginIds(),
-    files: []
+    files: [],
+    thinking: settings?.context?.thinking || 'standard'
   };
 }
 

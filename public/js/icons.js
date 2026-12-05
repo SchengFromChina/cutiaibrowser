@@ -81,7 +81,13 @@ const paths = {
   filters: '<path d="M3 5h18l-7 8v6l-4 2v-8z"/>',
   cube: '<path d="M12 2l9 5v10l-9 5-9-5V7zM3 7l9 5 9-5M12 12v10"/>',
   scan: '<path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5M8 12h8"/>',
-  lightbulb: '<path d="M9 18h6M10 21h4M8 14a6 6 0 1 1 8 0c-1 1-1 2-1 3H9c0-1 0-2-1-3z"/>'
+  lightbulb: '<path d="M9 18h6M10 21h4M8 14a6 6 0 1 1 8 0c-1 1-1 2-1 3H9c0-1 0-2-1-3z"/>',
+  calendar: '<rect x="3" y="5" width="18" height="16" rx="2"/><path d="M3 10h18M8 3v4M16 3v4M7 14h2M11 14h2M15 14h2M7 18h2M11 18h2"/>',
+  brain: '<path d="M9 4a3 3 0 0 0-3 3 3 3 0 0 0-2 5 3 3 0 0 0 2 5 3 3 0 0 0 3 3 3 3 0 0 0 3-3V7a3 3 0 0 0-3-3zM15 4a3 3 0 0 1 3 3 3 3 0 0 1 2 5 3 3 0 0 1-2 5 3 3 0 0 1-3 3 3 3 0 0 1-3-3V7a3 3 0 0 1 3-3z"/>',
+  zap: '<path d="M13 2L4 14h7l-1 8 9-12h-7z"/>',
+  shelf: '<path d="M4 4h4v16H4zM10 4h4v16h-4zM16 5l3-1 4 15-3 1z"/>',
+  'file-text': '<path d="M6 2h8l4 4v16H6z"/><path d="M14 2v5h4M9 11h6M9 15h6M9 19h4"/>',
+  wand: '<path d="M15 4l1 3 3 1-3 1-1 3-1-3-3-1 3-1zM4 20L14 10M5 5l1 2 2 1-2 1-1 2-1-2-2-1 2-1z"/>'
 };
 
 export function icon(name, size = 18, className = '') {

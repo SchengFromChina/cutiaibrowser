@@ -303,11 +303,10 @@ export function emptyState({ iconName = 'square', title = '暂无内容', text =
   </div>`;
 }
 
-export function modelSelectHtml(id, selectedProviderId, selectedModel, { allowDemo = true } = {}) {
+export function modelSelectHtml(id, selectedProviderId, selectedModel) {
   const options = providerModelOptions(selectedProviderId, selectedModel);
-  const filtered = allowDemo ? options : options.filter((o) => o.providerId !== 'demo');
   const groups = new Map();
-  for (const option of filtered) {
+  for (const option of options) {
     if (!groups.has(option.providerName)) groups.set(option.providerName, []);
     groups.get(option.providerName).push(option);
   }

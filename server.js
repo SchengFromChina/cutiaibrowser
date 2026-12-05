@@ -261,6 +261,7 @@ async function handleApi(req, res, url) {
         pluginIds: body.pluginIds,
         providerId: body.providerId,
         model: body.model,
+        thinkingLevel: body.thinkingLevel,
         emit: (event, payload) => sse.send(event, payload),
         signal: controller.signal
       });
@@ -865,7 +866,6 @@ function ensureDailyDigest() {
 
 async function fetchModels(provider) {
   if (!provider) throw httpError(404, '提供商不存在');
-  if (provider.type === 'demo') return ['cuti-demo'];
   if (!provider.baseUrl) throw httpError(400, '缺少 Base URL');
   if (!provider.apiKey && !/localhost|127\.0\.0\.1|0\.0\.0\.0/.test(provider.baseUrl)) {
     throw httpError(400, '缺少 API Key');

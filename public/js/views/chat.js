@@ -2,7 +2,7 @@ import { api, streamSSE, uploadAttachment } from '../api.js';
 import { icon } from '../icons.js';
 import { renderMarkdown } from '../markdown.js';
 import {
-  state, resetDraft, defaultProvider, providerById, enabledPluginIds, displayModel
+  state, resetDraft, defaultProvider, providerById, enabledPluginIds, displayModel, THINKING_LEVELS, thinkingById
 } from '../state.js';
 import {
   esc, toast, fmtNumber, fmtBytes, relativeTime, timeOnly, fmtDate,
@@ -10,43 +10,44 @@ import {
 } from '../ui.js';
 
 const SUGGESTIONS = [
-  { label: '深度研究', prompt: '帮我系统梳理「AI 浏览器」这个方向：关键玩家、产品差异、真实需求与机会，并给出可验证的判断。' },
+  { label: '深度研究', prompt: '帮我系统梳理一个方向：关键玩家、产品差异、真实需求与机会，并给出可验证的判断。' },
   { label: '产品文档', prompt: '把一个模糊的产品想法整理成可执行的 PRD：问题、用户故事、范围、验收标准与风险。' },
-  { label: '代码与数据', prompt: '用 Python 写一个可运行的脚本，分析一段数据并给出图表与结论。请说明如何运行。' },
+  { label: '代码与数据', prompt: '用 Python 写一个可运行的脚本，分析一段数据并给出图表与结论。' },
   { label: '演示文稿', prompt: '帮我设计一份 8 页的极简风格演示：先给故事线，再给每页标题与要点。' }
 ];
 
 const FILE_ACCEPT = 'image/*,.pdf,.md,.txt,.csv,.json,.js,.py,.ts,.tsx,.html,.css,.doc,.docx,.xlsx,.pptx';
 
 /* ==========================================================================
-   Home
+   Home / mode home
    ========================================================================== */
 
-export async function mountHome(ctx) {
-  const wasReset = () => {};
+export async function mountHome(ctx, mode = null) {
+  if (!mode) state.draft.pluginIds = enabledPluginIds();
+  const title = mode?.title || '今天想做什么？';
+  const suggestions = mode?.suggestions || SUGGESTIONS;
   ctx.view.innerHTML = `
-    <div class="home">
+    <div class="home ${mode ? 'mode-home' : ''}">
       <div class="home-head">
-        <div class="eyebrow">Local AI workspace</div>
-        <h1 class="home-logo">Cuti</h1>
-        <p class="home-tagline">把任意 AI API，变成你的研究、文档、演示与代码工作台。所有对话都在本机拥有自己的工作区。</p>
+        ${mode
+          ? `<div class="mode-title-chip">${icon(mode.icon || 'sparkles', 17)}<span>${esc(mode.label)}</span></div>`
+          : `<div class="home-mark">Cuti</div>`}
+        <h1 class="home-title">${esc(title)}</h1>
       </div>
-      ${defaultProvider()?.type === 'demo' ? demoBanner() : ''}
       <div class="home-composer" id="home-composer"></div>
       <div class="home-suggestions">
-        <div class="zone-label">从这里开始</div>
-        ${suggestionsHtml()}
+        ${suggestionsHtml(suggestions)}
       </div>
-      <div class="home-note">本地运行 · 数据不离开这台电脑 · 每个对话拥有独立工作区</div>
     </div>`;
-
-  ctx.view.querySelector('.js-settings-link')?.addEventListener('click', () => ctx.navigate('#/settings'));
 
   const composer = new Composer({
     container: document.getElementById('home-composer'),
     mode: 'home',
     ctx,
-    placeholder: '给 Cuti 发消息… 它可以搜索、运行 Python、写文件',
+    modeLabel: mode?.label || '',
+    modeIcon: mode?.icon || '',
+    pluginIds: mode?.pluginIds || null,
+    placeholder: mode?.placeholder || '给 Cuti 发消息',
     onSend: async ({ text, files }) => {
       const message = text || (files.length ? '请查看我上传的附件。' : '');
       if (!message) return;
@@ -91,7 +92,7 @@ export async function mountHome(ctx) {
 
   ctx.view.querySelectorAll('[data-suggestion]').forEach((btn) => {
     btn.addEventListener('click', () => {
-      const prompt = SUGGESTIONS[Number(btn.dataset.suggestion)]?.prompt;
+      const prompt = suggestions[Number(btn.dataset.suggestion)]?.prompt;
       if (prompt) composer.submitNow(prompt);
     });
   });
@@ -110,20 +111,11 @@ export async function mountHome(ctx) {
   };
 }
 
-function demoBanner() {
-  return `<div class="demo-banner">
-    <div>
-      <div class="demo-title">Demo mode</div>
-      <p>当前使用本地演示引擎，不需要 API Key。工具调用是真实的；文字由模板生成。</p>
-    </div>
-    <button class="btn btn-sm js-settings-link">接入 API</button>
-  </div>`;
-}
-
-function suggestionsHtml() {
-  return `<div class="suggestion-grid">${SUGGESTIONS.map((item, index) => `
+function suggestionsHtml(items = SUGGESTIONS) {
+  return `<div class="suggestion-grid">${items.map((item, index) => `
     <button class="suggestion" data-suggestion="${index}">
-      <span><span class="suggestion-label">${esc(item.label)}</span><span class="suggestion-title">${esc(item.prompt.length > 46 ? item.prompt.slice(0, 44) + '…' : item.prompt)}</span></span>
+      <span class="suggestion-label">${esc(item.label)}</span>
+      <span class="suggestion-title">${esc(item.prompt.length > 52 ? item.prompt.slice(0, 50) + '…' : item.prompt)}</span>
       ${icon('arrow-up-right', 16)}
     </button>`).join('')}</div>`;
 }
@@ -183,7 +175,7 @@ export async function mountChat(ctx, id) {
     mode: 'chat',
     ctx,
     conversation,
-    placeholder: '继续对话… Enter 发送，Shift + Enter 换行',
+    placeholder: '继续对话',
     onSend: async ({ text, attachments }) => {
       sendMessage(text, attachments);
     },
@@ -198,7 +190,7 @@ export async function mountChat(ctx, id) {
 
   function updateChatTopbar() {
     if (destroyed) return;
-    document.title = `${conversation.title || '对话'} · CutiAIBrowser`;
+    document.title = `${conversation.title || '对话'} · Cuti`;
     const modelInfo = displayModel(conversation.providerId, conversation.model);
     const workspaceName = conversation.workspaceName || basename(conversation.workspaceDir);
     ctx.setTopbar({
@@ -344,8 +336,7 @@ export async function mountChat(ctx, id) {
     renderMessages();
     stickToBottom = true;
     requestAnimationFrame(() => scrollToBottom(true));
-    runStream(message, attachments);
-  }
+    runStream(message, attachments);  }
 
   async function runStream(message, attachments) {
     controller = new AbortController();
@@ -358,7 +349,8 @@ export async function mountChat(ctx, id) {
         attachments,
         providerId: composer.providerId,
         model: composer.model,
-        pluginIds: composer.getPluginIds()
+        pluginIds: composer.getPluginIds(),
+        thinkingLevel: composer.thinking
       }, {
         signal: controller.signal,
         onEvent: (event, data) => {
@@ -687,9 +679,8 @@ export async function mountChat(ctx, id) {
 
 function chatWelcome() {
   return `<div class="chat-welcome">
-    <div class="eyebrow">New conversation</div>
     <div class="chat-welcome-logo">Cuti</div>
-    <p>这个对话已经拥有一个独立工作区。你可以让我查资料、写代码、创建文件，或把结果整理成一份文档。</p>
+    <div class="chat-welcome-text">今天想做什么？</div>
     ${suggestionsHtml()}
   </div>`;
 }
@@ -823,7 +814,7 @@ class Composer {
     this.getConversation = options.getConversation || (() => (this.mode === 'chat' ? this.conversation : null));
     this.onSend = options.onSend;
     this.onStop = options.onStop;
-    this.placeholder = options.placeholder || '给 Cuti 发消息…';
+    this.placeholder = options.placeholder || '给 Cuti 发消息';
     this.conversation = options.conversation || state.currentConversation || null;
     this.destroyed = false;
     this.abortController = new AbortController();
@@ -832,11 +823,14 @@ class Composer {
     this.busy = false;
     this.busyLabel = '';
     this.popoverKind = null;
+    this.modeLabel = options.modeLabel || '';
+    this.modeIcon = options.modeIcon || '';
+    this.thinking = state.settings?.context?.thinking || state.draft.thinking || 'standard';
 
     const provider = providerById(this.conversation?.providerId || state.draft.providerId) || defaultProvider();
-    this.providerId = provider?.id || 'demo';
+    this.providerId = provider?.id || '';
     this.model = this.conversation?.model || state.draft.model || provider?.model || provider?.models?.[0] || '';
-    this.pluginIds = [...(this.conversation?.pluginIds || state.draft.pluginIds || enabledPluginIds())];
+    this.pluginIds = [...(options.pluginIds || this.conversation?.pluginIds || state.draft.pluginIds || enabledPluginIds())];
 
     this.render();
     this.bind();
@@ -850,20 +844,20 @@ class Composer {
         <textarea data-input rows="1" placeholder="${esc(this.placeholder)}" aria-label="消息输入"></textarea>
         <div class="composer-toolbar">
           <input type="file" multiple hidden data-file-input accept="${FILE_ACCEPT}" />
-          <button class="tool-btn" data-attach title="添加附件">${icon('paperclip', 15)}<span class="attach-label">附件</span></button>
+          ${this.modeLabel ? `<span class="composer-mode">${icon(this.modeIcon || 'sparkles', 15)}<span>${esc(this.modeLabel)}</span></span>` : ''}
+          <button class="tool-btn icon-only" data-attach title="添加附件" aria-label="添加附件">${icon('paperclip', 16)}</button>
           <button class="tool-btn model-toggle" data-model-toggle aria-expanded="false" title="选择模型">
             ${icon('layers', 14)}<span class="model-name" data-model-label></span>${icon('chevron-down', 12)}
           </button>
-          <button class="tool-btn" data-plugin-toggle aria-expanded="false" title="选择插件与技能">
-            ${icon('puzzle', 14)}<span data-plugin-label></span>${icon('chevron-down', 12)}
+          <button class="tool-btn" data-thinking-toggle aria-expanded="false" title="思考难度">
+            ${icon('brain', 14)}<span data-thinking-label></span>${icon('chevron-down', 12)}
+          </button>
+          <button class="tool-btn" data-plugin-toggle aria-expanded="false" title="插件与技能">
+            ${icon('puzzle', 14)}<span data-plugin-label>插件</span>${icon('chevron-down', 12)}
           </button>
           <span class="spacer"></span>
           <button class="send-btn" data-send title="发送" aria-label="发送" disabled>${icon('arrow-up', 18)}</button>
         </div>
-      </div>
-      <div class="composer-hint">
-        <div class="hint-left"><span>Enter 发送</span><span>Shift + Enter 换行</span></div>
-        <span>${this.mode === 'chat' ? 'Workspace chat' : 'Local workspace'}</span>
       </div>`;
     this.el = this.container.querySelector('[data-composer]');
     this.input = this.container.querySelector('[data-input]');
@@ -871,6 +865,7 @@ class Composer {
     this.attachRoot = this.container.querySelector('[data-attachments]');
     this.fileInput = this.container.querySelector('[data-file-input]');
     this.modelLabel = this.container.querySelector('[data-model-label]');
+    this.thinkingLabel = this.container.querySelector('[data-thinking-label]');
     this.pluginLabel = this.container.querySelector('[data-plugin-label]');
     this.refreshHeader();
   }
@@ -897,6 +892,10 @@ class Composer {
     this.container.querySelector('[data-model-toggle]')?.addEventListener('click', (event) => {
       event.stopPropagation();
       this.togglePopover('model');
+    });
+    this.container.querySelector('[data-thinking-toggle]')?.addEventListener('click', (event) => {
+      event.stopPropagation();
+      this.togglePopover('thinking');
     });
     this.container.querySelector('[data-plugin-toggle]')?.addEventListener('click', (event) => {
       event.stopPropagation();
@@ -928,7 +927,7 @@ class Composer {
     });
     document.addEventListener('click', (event) => {
       if (!this.popoverKind) return;
-      if (event.target.closest('[data-popover]') || event.target.closest('[data-model-toggle]') || event.target.closest('[data-plugin-toggle]')) return;
+      if (event.target.closest('[data-popover]') || event.target.closest('[data-model-toggle]') || event.target.closest('[data-plugin-toggle]') || event.target.closest('[data-thinking-toggle]')) return;
       this.closePopover();
     }, { signal });
     document.addEventListener('keydown', (event) => {
@@ -946,12 +945,13 @@ class Composer {
 
   refreshHeader() {
     const provider = providerById(this.providerId);
-    const label = provider ? `${provider.name} · ${this.model || '默认'}` : (this.model || '选择模型');
+    const label = this.model || provider?.model || '选择模型';
     if (this.modelLabel) {
       this.modelLabel.textContent = label;
-      this.modelLabel.title = label;
+      this.modelLabel.title = provider ? `${provider.name} · ${this.model || '默认'}` : label;
     }
-    if (this.pluginLabel) this.pluginLabel.textContent = `插件 · ${this.pluginIds.length}`;
+    if (this.thinkingLabel) this.thinkingLabel.textContent = thinkingById(this.thinking).label;
+    if (this.pluginLabel) this.pluginLabel.textContent = '插件';
   }
 
   refreshSendState() {
@@ -997,6 +997,11 @@ class Composer {
   async submit() {
     if (this.streaming) { this.onStop?.(); return; }
     if (this.busy) return;
+    if (!this.providerId) {
+      toast('先在设置中添加一个提供商', { type: 'default' });
+      this.ctx?.navigate?.('#/settings');
+      return;
+    }
     if (this.attachments.some((a) => a.status === 'uploading')) {
       toast('附件仍在上传，请稍候', { type: 'default' });
       return;
@@ -1056,9 +1061,10 @@ class Composer {
 
   syncDefaults() {
     const provider = providerById(state.draft.providerId) || defaultProvider();
-    this.providerId = provider?.id || 'demo';
+    this.providerId = provider?.id || '';
     this.model = state.draft.model || provider?.model || provider?.models?.[0] || '';
     this.pluginIds = [...(state.draft.pluginIds || enabledPluginIds())];
+    this.thinking = state.settings?.context?.thinking || state.draft.thinking || 'standard';
     this.refreshHeader();
   }
 
@@ -1141,7 +1147,11 @@ class Composer {
   openPopover(kind) {
     this.closePopover();
     this.popoverKind = kind;
-    const html = kind === 'model' ? this.modelPopoverHtml() : this.pluginPopoverHtml();
+    const html = kind === 'model'
+      ? this.modelPopoverHtml()
+      : kind === 'thinking'
+        ? this.thinkingPopoverHtml()
+        : this.pluginPopoverHtml();
     const wrapper = document.createElement('div');
     wrapper.className = 'composer-popover';
     wrapper.setAttribute('data-popover', kind);
@@ -1152,8 +1162,10 @@ class Composer {
       wrapper.style.maxHeight = `${Math.max(180, rect.bottom - 70)}px`;
     }
     this.el.querySelector('[data-model-toggle]')?.setAttribute('aria-expanded', String(kind === 'model'));
+    this.el.querySelector('[data-thinking-toggle]')?.setAttribute('aria-expanded', String(kind === 'thinking'));
     this.el.querySelector('[data-plugin-toggle]')?.setAttribute('aria-expanded', String(kind === 'plugins'));
     if (kind === 'model') this.bindModelPopover(wrapper);
+    else if (kind === 'thinking') this.bindThinkingPopover(wrapper);
     else this.bindPluginPopover(wrapper);
     wrapper.querySelector('[data-close-popover]')?.addEventListener('click', () => this.closePopover());
     wrapper.querySelector('[data-open-settings]')?.addEventListener('click', (event) => {
@@ -1169,6 +1181,7 @@ class Composer {
     this.el?.querySelector('[data-popover]')?.remove();
     this.popoverKind = null;
     this.el?.querySelector('[data-model-toggle]')?.setAttribute('aria-expanded', 'false');
+    this.el?.querySelector('[data-thinking-toggle]')?.setAttribute('aria-expanded', 'false');
     this.el?.querySelector('[data-plugin-toggle]')?.setAttribute('aria-expanded', 'false');
   }
 
@@ -1182,20 +1195,19 @@ class Composer {
         return `<button class="popover-option ${active ? 'active' : ''}" data-model-provider="${esc(provider.id)}" data-model-name="${esc(model)}">
           <span class="check">${active ? '✓' : ''}</span>
           <span>${esc(model || '默认模型')}</span>
-          ${provider.id === 'demo' ? '<span class="option-meta">demo</span>' : active ? '<span class="option-meta">current</span>' : ''}
+          ${active ? '<span class="option-meta">当前</span>' : ''}
         </button>`;
       }).join('');
       return `<div class="popover-section">
-        <div class="popover-group-label">${esc(provider.name)}${provider.type === 'demo' ? ' · 无需 Key' : provider.hasKey ? ' · 已配置 Key' : ' · 缺少 Key'}</div>
+        <div class="popover-group-label">${esc(provider.name)}${provider.hasKey ? '' : ' · 未配置 Key'}</div>
         ${rows}
       </div>`;
     }).join('');
     return `<div class="popover-head">
-      <span class="popover-title">选择模型</span>
+      <span class="popover-title">模型</span>
       <button class="icon-btn small" data-close-popover aria-label="关闭">${icon('x', 14)}</button>
     </div>
-    <div class="popover-note">对话内切换只影响当前对话；新对话会沿用最近的选择。</div>
-    ${groups || '<div class="popover-note">尚未配置提供商。</div>'}
+    ${groups || '<div class="popover-note">还没有提供商。</div>'}
     <div class="popover-footer">
       <button class="btn btn-outline btn-sm" data-open-settings>管理 API</button>
       <span class="mini">${providers.length} 个提供商</span>
@@ -1235,6 +1247,35 @@ class Composer {
     });
   }
 
+  thinkingPopoverHtml() {
+    return `<div class="popover-head">
+      <span class="popover-title">思考难度</span>
+      <button class="icon-btn small" data-close-popover aria-label="关闭">${icon('x', 14)}</button>
+    </div>
+    <div class="thinking-options">
+      ${THINKING_LEVELS.map((level) => `
+        <button class="thinking-option ${this.thinking === level.id ? 'active' : ''}" data-thinking-level="${level.id}">
+          <span class="thinking-mark">${icon(level.id === 'fast' ? 'zap' : level.id === 'deep' ? 'sparkles' : 'brain', 17)}</span>
+          <span class="thinking-copy"><strong>${level.label}</strong><small>${level.hint}</small></span>
+          <span class="check">${this.thinking === level.id ? '✓' : ''}</span>
+        </button>`).join('')}
+    </div>`;
+  }
+
+  bindThinkingPopover(wrapper) {
+    wrapper.querySelectorAll('[data-thinking-level]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        this.thinking = btn.dataset.thinkingLevel;
+        state.draft.thinking = this.thinking;
+        if (!state.settings.context) state.settings.context = {};
+        state.settings.context.thinking = this.thinking;
+        api('/api/settings', { method: 'PUT', body: { context: { thinking: this.thinking } } }).catch(() => {});
+        this.refreshHeader();
+        this.closePopover();
+      });
+    });
+  }
+
   pluginPopoverHtml() {
     const catalog = state.plugins?.catalog || [];
     const tools = catalog.filter((item) => item.type === 'tool');
@@ -1256,9 +1297,8 @@ class Composer {
       <span class="popover-title">插件与技能</span>
       <button class="icon-btn small" data-close-popover aria-label="关闭">${icon('x', 14)}</button>
     </div>
-    <div class="popover-note">工具会真实执行；技能会把方法论注入系统提示。改动只影响当前${this.mode === 'chat' ? '对话' : '新对话'}。</div>
-    <div class="popover-head" style="border-bottom:1px solid #000;padding:8px 12px;position:static">
-      <input class="input input-sm" data-plugin-search placeholder="筛选能力…" style="border-width:1px" />
+    <div class="popover-head" style="border-bottom:1px solid var(--line-soft);padding:8px 12px;position:static">
+      <input class="input input-sm" data-plugin-search placeholder="搜索" style="border-width:1px" />
     </div>
     <div data-plugin-rows>
       <div class="popover-section">

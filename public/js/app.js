@@ -6,19 +6,20 @@ import {
 import { esc, toast, openModal, confirmDialog, promptDialog, relativeTime, fmtDate, groupLabel, loadingLine } from './ui.js';
 import { mountHome, mountChat } from './views/chat.js';
 import { mountCutiAI, mountTasks, mountPlugins, mountWorkbench } from './views/panels.js';
-import { mountPpt, mountResearch, mountDocs, mountImages } from './views/studio.js';
+import { mountPpt, mountResearch, mountDocs, mountDocsEditor, mountImages } from './views/studio.js';
 import { mountSettings } from './views/settings.js';
 
 const SECTION_NAMES = {
-  home: '新对话',
+  home: '',
   chat: '对话',
   cutiai: 'CutiAI',
-  tasks: '任务中心',
+  tasks: '任务',
   plugins: '插件',
   workbench: '工作台',
   ppt: 'PPT',
   research: '深度研究',
   docs: '文档',
+  'docs-editor': '文档库',
   images: '图片生成',
   settings: '设置',
   notfound: '未找到'
@@ -63,9 +64,7 @@ async function boot() {
     if (state.settings.ui?.sidebarCollapsed) app.classList.add('sidebar-collapsed');
     renderSidebar();
     bindGlobalEvents();
-    setTopbar({
-      left: `<div class="crumbs"><span>Cuti</span><span class="sep">/</span><span class="current">新对话</span></div>`
-    });
+    setTopbar({ left: '' });
     await renderRoute();
     showDigestToast();
     startPolling();
@@ -81,11 +80,11 @@ async function boot() {
 }
 
 function loadingSidebar() {
-  return `<div class="sidebar-head"><span class="brand-mark">Cuti</span></div><div class="sidebar-new"><div class="btn-new">${icon('plus', 18)}<span>新建对话</span></div></div>`;
+  return `<div class="sidebar-head"><span class="brand-mark">C</span><span class="brand-name">Cuti</span></div><div class="sidebar-new"><div class="btn-new">${icon('plus', 18)}<span>新建对话</span></div></div>`;
 }
 
 function simpleSidebar() {
-  return `<div class="sidebar-head"><a class="brand" href="#/"><span class="brand-mark">Cuti</span><span class="brand-name">CutiAIBrowser</span></a></div>
+  return `<div class="sidebar-head"><a class="brand" href="#/"><span class="brand-mark">C</span><span class="brand-name">Cuti</span></a></div>
   <div class="sidebar-new"><a class="btn-new" href="#/">${icon('plus', 18)}<span class="label">新建对话</span></a></div>`;
 }
 
@@ -94,57 +93,52 @@ function simpleSidebar() {
    -------------------------------------------------------------------------- */
 
 function renderSidebar() {
-  const moreOpen = localStorage.getItem('cuti-more') === '1'
-    || state.route.name === 'docs' || state.route.name === 'images';
   sidebarEl.innerHTML = `
     <div class="sidebar-head">
-      <a class="brand" href="#/" title="CutiAIBrowser 首页">
-        <span class="brand-mark">Cuti</span>
-        <span class="brand-name">CutiAIBrowser</span>
+      <a class="brand" href="#/" title="Cuti 首页">
+        <span class="brand-mark">C</span>
+        <span class="brand-name">Cuti</span>
       </a>
-      <button class="icon-btn sidebar-toggle" id="sidebar-toggle" title="收起工作栏" aria-label="收起工作栏">${icon('collapse', 18)}</button>
+      <button class="icon-btn sidebar-toggle" id="sidebar-toggle" title="收起侧栏" aria-label="收起侧栏">${icon('collapse', 17)}</button>
     </div>
     <div class="sidebar-new">
       <button class="btn-new" data-new-chat title="新建对话">
         ${icon('plus', 18)}<span class="label">新建对话</span>
       </button>
     </div>
-    <nav class="nav" aria-label="工作区导航">
-      <a class="nav-item" data-nav="cutiai" href="#/cutiai" title="CutiAI">${icon('sparkles', 18)}<span class="label">CutiAI</span><span class="nav-badge">AI</span></a>
-      <a class="nav-item" data-nav="tasks" href="#/tasks" title="任务中心">${icon('clock', 18)}<span class="label">任务中心</span></a>
-      <a class="nav-item" data-nav="plugins" href="#/plugins" title="插件">${icon('puzzle', 18)}<span class="label">插件</span></a>
-      <a class="nav-item" data-nav="workbench" href="#/workbench" title="工作台">${icon('grid', 18)}<span class="label">工作台</span></a>
+    <nav class="nav" aria-label="导航">
+      <div class="nav-group-label">工作</div>
+      <a class="nav-item" data-nav="cutiai" href="#/cutiai" title="CutiAI">${icon('sparkles', 18)}<span class="label">CutiAI</span></a>
+      <a class="nav-item" data-nav="tasks" href="#/tasks" title="任务">${icon('clock', 18)}<span class="label">任务</span></a>
+      <div class="nav-group-label">创作</div>
       <a class="nav-item" data-nav="ppt" href="#/ppt" title="PPT">${icon('presentation', 18)}<span class="label">PPT</span></a>
       <a class="nav-item" data-nav="research" href="#/research" title="深度研究">${icon('microscope', 18)}<span class="label">深度研究</span></a>
-      <button class="nav-item" id="more-toggle" aria-expanded="${moreOpen}" title="更多能力">
-        ${icon('layers', 18)}<span class="label">更多能力</span>${icon('chevron-down', 14, 'chevron')}
-      </button>
-      <div class="nav-sub ${moreOpen ? 'open' : ''}" id="nav-sub">
-        <a class="nav-item" data-nav="docs" href="#/docs" title="文档">${icon('file', 17)}<span class="label">文档</span></a>
-        <a class="nav-item" data-nav="images" href="#/images" title="图片生成">${icon('image', 17)}<span class="label">图片生成</span></a>
-      </div>
+      <a class="nav-item" data-nav="docs" href="#/docs" title="文档">${icon('file-text', 18)}<span class="label">文档</span></a>
+      <a class="nav-item" data-nav="images" href="#/images" title="图片生成">${icon('image', 18)}<span class="label">图片生成</span></a>
+      <div class="nav-group-label">能力</div>
+      <a class="nav-item" data-nav="plugins" href="#/plugins" title="插件">${icon('puzzle', 18)}<span class="label">插件</span></a>
+      <a class="nav-item" data-nav="workbench" href="#/workbench" title="工作台">${icon('grid', 18)}<span class="label">工作台</span></a>
     </nav>
     <div class="sidebar-history">
       <div class="history-head">
-        <span class="history-label">历史对话</span>
-        <span class="badge badge-outline" id="history-count">${state.historyTotal}</span>
+        <span class="history-label">历史</span>
+        <span class="history-count" id="history-count">${state.historyTotal}</span>
       </div>
       <div class="history-search">
         <div class="search-wrap">${icon('search', 14)}<input id="history-search" type="search" placeholder="搜索对话" aria-label="搜索对话" /></div>
       </div>
       <div class="history-scroll" id="history-scroll">
         <div id="history-list"></div>
-        <div class="history-loading hidden" id="history-loading"><span class="loading-square"></span>载入更多</div>
-        <div class="history-end hidden" id="history-end">— 已经到底了 —</div>
+        <div class="history-loading hidden" id="history-loading"><span class="loading-square"></span>载入</div>
+        <div class="history-end hidden" id="history-end">已经到底</div>
       </div>
     </div>
     <div class="sidebar-foot">
       <a class="nav-item" data-nav="settings" href="#/settings" title="设置">${icon('settings', 18)}<span class="label">设置</span></a>
-      <div class="sidebar-meta">Local · Cuti v${esc(state.bootstrap?.version || '1.0.0')}</div>
+      <span class="sidebar-meta">v${esc(state.bootstrap?.version || '1.0.0')}</span>
     </div>`;
 
   document.getElementById('sidebar-toggle')?.addEventListener('click', toggleSidebar);
-  document.getElementById('more-toggle')?.addEventListener('click', toggleMore);
   document.getElementById('history-search')?.addEventListener('input', (event) => {
     clearTimeout(historySearchTimer);
     historySearchTimer = setTimeout(() => {
@@ -157,7 +151,6 @@ function renderSidebar() {
   sidebarEl.addEventListener('click', onSidebarClick);
   renderHistory();
   updateSidebarActive();
-  updateMoreIcon();
 }
 
 function onSidebarClick(event) {
@@ -303,12 +296,11 @@ function onHistoryScroll() {
 function updateSidebarActive() {
   const name = state.route.name;
   sidebarEl.querySelectorAll('.nav-item[data-nav]').forEach((el) => {
-    el.classList.toggle('active', el.dataset.nav === name);
+    el.classList.toggle('active', el.dataset.nav === name || (name === 'docs-editor' && el.dataset.nav === 'docs'));
   });
   sidebarEl.querySelectorAll('.history-item').forEach((el) => {
     el.classList.toggle('active', name === 'chat' && el.dataset.id === state.route.params.id);
   });
-  if (name === 'docs' || name === 'images') ensureMoreOpen();
 }
 
 async function openHistoryMenu(id) {
@@ -543,6 +535,7 @@ function parseRoute() {
   const query = new URLSearchParams(queryPart || '');
   if (!parts.length) return { name: 'home', params: {}, query };
   if (parts[0] === 'chat' && parts[1]) return { name: 'chat', params: { id: parts[1] }, query };
+  if (parts[0] === 'docs' && parts[1] === 'editor') return { name: 'docs-editor', params: {}, query };
   if (['cutiai', 'tasks', 'plugins', 'workbench', 'ppt', 'research', 'docs', 'images', 'settings'].includes(parts[0])) {
     return { name: parts[0], params: {}, query };
   }
@@ -562,9 +555,10 @@ async function renderRoute() {
   state.route = route;
   viewEl.className = 'view';
   viewEl.scrollTop = 0;
-  document.title = `${SECTION_NAMES[route.name] || 'Cuti'} · CutiAIBrowser`;
+  const sectionLabel = SECTION_NAMES[route.name] || 'Cuti';
+  document.title = sectionLabel === 'Cuti' ? 'Cuti' : `${sectionLabel} · Cuti`;
   setTopbar({
-    left: `<div class="crumbs"><span>Cuti</span><span class="sep">/</span><span class="current">${SECTION_NAMES[route.name] || route.name}</span></div>`
+    left: ''
   });
   updateSidebarActive();
   viewEl.innerHTML = `<div class="page">${loadingLine('载入中')}</div>`;
@@ -582,6 +576,7 @@ async function renderRoute() {
       case 'ppt': cleanup = await mountPpt(ctx); break;
       case 'research': cleanup = await mountResearch(ctx); break;
       case 'docs': cleanup = await mountDocs(ctx); break;
+      case 'docs-editor': cleanup = await mountDocsEditor(ctx); break;
       case 'images': cleanup = await mountImages(ctx); break;
       case 'settings': cleanup = await mountSettings(ctx); break;
       default: cleanup = renderNotFound(ctx);
@@ -624,11 +619,11 @@ function makeContext(route) {
       state.currentConversation = conversation;
       state.route = { name: 'chat', params: { id: conversation.id }, query: new URLSearchParams() };
       history.replaceState(null, '', `#/chat/${conversation.id}`);
-      document.title = `${conversation.title || '新对话'} · CutiAIBrowser`;
+      document.title = `${conversation.title || '新对话'} · Cuti`;
       updateSidebarActive();
     },
     renameChat(conversation) {
-      document.title = `${conversation.title || '新对话'} · CutiAIBrowser`;
+      document.title = `${conversation.title || '新对话'} · Cuti`;
       loadHistory(true);
     }
   };
