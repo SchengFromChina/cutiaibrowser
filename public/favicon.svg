@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <rect width="64" height="64" fill="#000"/>
+  <text x="9" y="46" font-family="Inter, 'Segoe UI', Arial, sans-serif" font-size="36" font-weight="900" letter-spacing="-3" fill="#fff">C</text>
+  <rect x="44" y="44" width="10" height="10" fill="#ff3366"/>
+</svg>

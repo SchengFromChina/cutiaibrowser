@@ -1,0 +1,294 @@
+# CutiAIBrowser
+
+把任意 **OpenAI 兼容 API** 变成你的本地 AI 工作台：对话、搜索、Python、文件工作区、任务、插件、PPT、深度研究、文档与图片生成，全部在浏览器里完成。
+
+- **零 npm 依赖**：只需要 Node.js 20+，`npm start` 即启动，不需要构建。
+- **本地优先**：对话、工作区文件、插件配置、用量数据都保存在本机；API Key 不会上传到 CutiAIBrowser 的服务器（它没有服务器）。
+- **每个对话一个工作区**：AI 可以真正读写文件、运行 Python、调用插件，并把结果留在磁盘上。
+- **Kimi 风格的界面**：极简黑白、零阴影、直角、Notion 式排版；中心 logo 为 `Cuti`。
+
+> 界面与交互参考 Kimi 等网页 AI 的体验，但本项目是独立开源实现，与月之暗面 / Kimi 没有关联。
+
+---
+
+## 快速开始
+
+环境要求：
+
+- Node.js **20 或更高**（推荐 22/24）
+- Python 3（可选，用于「代码解释器」工具）
+- Windows / macOS / Linux
+
+```powershell
+# 在项目目录
+npm start
+```
+
+Windows 也可以直接双击 `start.bat`。
+
+默认地址：**http://127.0.0.1:3210**
+
+启动时会自动打开浏览器。若不想自动打开：
+
+```powershell
+$env:CUTI_NO_OPEN="1"; npm start
+```
+
+换端口：
+
+```powershell
+$env:PORT="3211"; npm start
+```
+
+首次打开是 **Cuti Demo** 演示模式，不需要 API Key。Demo 的文字由本地模板生成，但工具调用（Python、文件、工作区）是真实的。要获得真正的 AI 对话，在 **设置 → API 配置** 添加一个 OpenAI 兼容提供商即可。
+
+### 支持的提供商
+
+任何实现 OpenAI `chat/completions` 协议的端点都可以使用：
+
+| 服务 | Base URL 示例 |
+| --- | --- |
+| OpenAI | `https://api.openai.com/v1` |
+| Moonshot / Kimi | `https://api.moonshot.cn/v1` |
+| DeepSeek | `https://api.deepseek.com/v1` |
+| OpenRouter | `https://openrouter.ai/api/v1` |
+| SiliconFlow | `https://api.siliconflow.cn/v1` |
+| Groq | `https://api.groq.com/openai/v1` |
+| Ollama | `http://localhost:11434/v1` |
+| LM Studio | `http://localhost:1234/v1` |
+| OpenCode / Pi / 自建中转 | 它们提供的 OpenAI 兼容地址，通常以 `/v1` 结尾 |
+
+在设置里可以：
+
+1. 点击预设快速创建一个提供商；
+2. 填入 Base URL 与 API Key；
+3. 点 **测试连接 / 拉取模型**；
+4. 保存后，在输入框的模型选择器里切换。
+
+> Base URL 一般填到 `/v1`，不要填完整的 `/chat/completions`。少数中转站使用不同的路径，按其文档填写。API Key 以明文保存在本机 `data/settings.json` 中，请勿把 `data/` 提交到公开仓库（已在 `.gitignore` 中忽略）。
+
+---
+
+## 功能
+
+### 对话与工作区
+
+- 新建对话时自动在 `workspaces/` 下创建独立目录。
+- AI 可以调用：
+  - **联网搜索**（DuckDuckGo / 自建 SearXNG）
+  - **阅读网页**（提取正文）
+  - **文件处理**（读写、列表、精确编辑，只能访问当前工作区）
+  - **代码解释器**（真实运行本机 Python）
+  - **学术搜索**（Semantic Scholar）
+  - **图片生成**（OpenAI 兼容 `/images/generations`）
+- 对话顶部可以查看工作区、复制/导出对话、打开资源管理器。
+- 工作区抽屉可浏览文件、预览文本/图片、打开文档编辑器。
+- 支持附件上传；文本附件会注入上下文，图片附件会传给支持视觉的模型。
+- 支持停止生成、切换模型、按对话启用插件/技能。
+
+### CutiAI
+
+- **全局提示词**：每次对话都会注入。
+- **跨对话记忆**：保存长期有效的身份、偏好与约束。
+- **用量统计**：按天、按模型统计 tokens；服务端没返回 usage 时按字符估算。
+
+### 任务中心
+
+- 每天 / 一次 / 固定间隔三种调度。
+- 任务在**本地服务进程**中运行，关闭网页不影响调度。
+- 结果写入通知中心，并生成一个新的对话工作区。
+- 每日第一次打开页面会生成「今日概览」通知（可在设置关闭）。
+- 系统桌面通知需浏览器授权。
+
+### 插件 / 技能 / MCP
+
+- **6 个工具**：搜索、读网页、文件、代码解释器、学术搜索、图片生成。
+- **35 个内置技能**：研究、写作、文档、演示、代码、数据、设计、翻译、效率等；可单独开关，作为新对话默认能力或在输入框里临时选择。
+- **Kimi 兼容形态**：联网搜索、阅读网页、文件处理、代码解释器、学术搜索、图片理解、PPT 助手、长文写作、数学推演等，使用 `Kimi 兼容` 标签标识。
+- **自定义技能**：在插件页导入名称、描述与提示词，立即进入能力库。
+- **MCP**：支持 stdio MCP 服务器，例如：
+
+  ```text
+  名称: filesystem
+  命令: npx
+  参数: -y @modelcontextprotocol/server-filesystem D:\docs
+  ```
+
+  MCP 服务器以本机进程运行，拥有当前用户权限。**只添加可信命令。**
+
+> 内置技能文本为本项目原创整理，以 MIT 协议随项目提供；你也可以把公开的开源技能方法论改写成自定义技能导入。
+
+### 工作台
+
+把常用插件与技能组合成一套能力：
+
+- 内置「学术研究」「内容创作」「演示冲刺」「代码工坊」「文档打磨」「数据洞察」。
+- 支持创建、删除自定义组合。
+- 一键创建带对应插件的新对话与独立工作区。
+
+### PPT
+
+- 输入主题、听众、页数与视觉方向，生成可直接播放的 HTML 演示。
+- 键盘翻页、讲稿备注、打印友好、下载。
+- 默认保存在 `workspaces/_studio/decks/`，同时在 `data/decks/` 保留服务副本。
+- 内置演示技能：故事线、大纲、版式、数据叙事、讲稿。
+- 演示模式会生成极简示例；接入真实模型后会调用模型生成内容。
+
+### 深度研究
+
+- 自动拆解子问题 → 联网检索 → 汇总来源 → 生成带引用的 Markdown 报告。
+- 支持快速 / 标准 / 深度三档。
+- 报告保存在 `workspaces/_studio/research/` 与 `data/research/`。
+- 内置研究设计、文献综述、统计审查、引用规范等技能；可添加学术类 MCP。
+
+### 文档
+
+- 直接编辑任意对话工作区或 Studio 工作区中的 Markdown。
+- 编辑器 / 预览双栏，移动端可切换。
+- 自动保存、手动保存（`Ctrl/Cmd + S`）、字符/行数统计、下载。
+- 空态、未保存、保存失败都有明确状态。
+
+### 图片生成
+
+- 调用 OpenAI 兼容 `/images/generations`，保存到 `workspaces/_studio/images/`。
+- 支持 1–4 张、三种比例、图片模型覆盖。
+- Demo 模式生成本地 SVG 几何构图，不消耗额度。
+- 点击图片可放大、下载。
+
+---
+
+## 工作区结构
+
+默认根目录为项目下的 `workspaces/`，可在 **设置 → 工作区** 修改。
+
+```text
+workspaces/
+├─ 20261205-1530-新对话-a1b2/     # 每个对话一个
+│  ├─ .cuti.json
+│  ├─ uploads/
+│  ├─ notes/
+│  └─ ...                          # AI 创建的文件
+└─ _studio/
+   ├─ decks/                       # PPT 文件
+   ├─ research/                    # 研究报告
+   └─ images/                      # 生成的图片
+```
+
+本地数据目录：
+
+```text
+data/
+├─ settings.json        # API 提供商、工作区、通知、上下文配置
+├─ cutiai.json          # 全局提示词、记忆
+├─ plugins.json         # 插件开关、自定义技能、MCP
+├─ workbench.json       # 自定义工作台
+├─ tasks.json           # 定时任务
+├─ notifications.json   # 通知与每日概览状态
+├─ usage.json           # token 用量
+├─ conversations.json   # 对话索引（用于无限滚动）
+├─ conversations/       # 每个对话的消息
+├─ decks/               # PPT 服务副本
+└─ research/            # 研究报告服务副本
+```
+
+删除对话只会删除聊天记录，**不会删除工作区文件**。
+
+---
+
+## 环境变量
+
+| 变量 | 说明 | 默认 |
+| --- | --- | --- |
+| `PORT` | HTTP 端口 | `3210` |
+| `HOST` | 监听地址 | `127.0.0.1` |
+| `CUTI_NO_OPEN` | 设为 `1` 时不自动打开浏览器 | — |
+| `CUTI_DATA_DIR` | 覆盖 data 目录 | `./data` |
+| `CUTI_WORKSPACE_ROOT` | 首次启动的默认工作区根目录 | `./workspaces` |
+| `CUTI_LOG` | 设为 `1` 打印 API 访问日志 | — |
+
+---
+
+## 安全与隐私
+
+- 服务默认只监听 `127.0.0.1`，没有登录鉴权。**不要把端口直接暴露到公网**；如需远程访问，请放到带认证的反向代理后面。
+- API Key 以明文保存在本机 `data/settings.json`。这是本地工具，不是多用户服务。
+- **Python 工具会在本机执行 AI 生成的代码**，拥有当前用户权限。文件工具被限制在当前工作区，但 Python 本身不是沙箱。
+- **MCP 服务器是本地进程**，只添加可信命令。
+- 联网搜索、模型调用、图片生成会把相关请求发送给你配置的第三方服务；其他数据默认留在本机。
+- 建议在独立系统用户或虚拟机中运行高风险的 AI 生成代码。
+
+---
+
+## 项目结构
+
+```text
+server.js                 # HTTP 服务、SSE、静态文件与全部 API
+lib/
+  agent.js                # OpenAI 兼容流式对话、工具回路、Demo 引擎
+  tools.js                # 搜索 / 网页 / 文件 / Python / 学术搜索 / 图片
+  mcp.js                  # 极简 MCP stdio JSON-RPC 客户端
+  image.js                # 图片生成与 Demo SVG
+  studio.js               # PPT、深度研究、Deck HTML 渲染
+  scheduler.js            # 定时任务
+  store.js                # JSON 持久化与数据模型
+  skills.js               # 工具目录、技能库、工作台预设
+  paths.js / util.js      # 路径与工具函数
+public/
+  index.html
+  styles.css              # 黑白扁平设计系统
+  js/
+    app.js                # 路由、侧栏、历史无限滚动、通知
+    views/                # 对话、面板、Studio、设置
+    markdown.js           # 安全 Markdown 渲染器
+    icons.js / ui.js / api.js / state.js
+data/                     # 运行时生成
+workspaces/               # 运行时生成
+```
+
+---
+
+## 设计
+
+- 纯黑白结构，强调色只承担单一语义：
+  - 信号粉 `#ff3366`：按下态、焦点、生成中
+  - 薄荷青 `#00d4aa`：数据、成功、启用
+  - 亮黄 `#ffcc00`：高亮、行内代码
+  - 赭石 `#b45700`：错误、警示
+- 零阴影、零渐变、统一 0 圆角。
+- 字体优先 Inter，回退到系统无衬线字体；代码使用等宽字体。
+- 响应式支持桌面、平板与手机；支持键盘焦点与 `prefers-reduced-motion`。
+
+---
+
+## 已验证与未验证
+
+本项目交付前实际验证过：
+
+- 无依赖启动、`/api/bootstrap`、设置、历史分页、通知、任务创建与执行。
+- Demo 对话流式输出与真实 Python 工具调用。
+- 本地 mock OpenAI 兼容服务的流式对话、工具调用、usage、PPT JSON 生成、图片 b64 保存。
+- MCP stdio 握手、工具列表与工具调用。
+- PPT 生成与 iframe 预览、深度研究报告、文档新建/编辑/自动保存、图片生成、附件上传、工作区文件预览。
+- 桌面 / 移动端关键页面截图检查。
+
+未在当前环境验证（因为环境无法访问外网或没有真实 Key）：
+
+- 真实第三方模型端点、真实 DuckDuckGo/SearXNG 检索、Semantic Scholar 检索。
+- 真实图片 API、视觉模型读图、Windows 资源管理器的实际弹出行为。
+- 生产级多用户鉴权与反向代理部署。
+
+---
+
+## 开发
+
+```powershell
+npm run dev    # node --watch server.js
+```
+
+没有构建步骤。修改 `public/` 后刷新即可；修改 `lib/` 或 `server.js` 需重启服务。
+
+---
+
+## License
+
+MIT。见 [LICENSE](LICENSE)。

@@ -1,0 +1,1319 @@
+import { api, streamSSE, uploadAttachment } from '../api.js';
+import { icon } from '../icons.js';
+import { renderMarkdown } from '../markdown.js';
+import {
+  state, resetDraft, defaultProvider, providerById, enabledPluginIds, displayModel
+} from '../state.js';
+import {
+  esc, toast, fmtNumber, fmtBytes, relativeTime, timeOnly, fmtDate,
+  openModal, confirmDialog, promptDialog, copyText, uid, debounce
+} from '../ui.js';
+
+const SUGGESTIONS = [
+  { label: '深度研究', prompt: '帮我系统梳理「AI 浏览器」这个方向：关键玩家、产品差异、真实需求与机会，并给出可验证的判断。' },
+  { label: '产品文档', prompt: '把一个模糊的产品想法整理成可执行的 PRD：问题、用户故事、范围、验收标准与风险。' },
+  { label: '代码与数据', prompt: '用 Python 写一个可运行的脚本，分析一段数据并给出图表与结论。请说明如何运行。' },
+  { label: '演示文稿', prompt: '帮我设计一份 8 页的极简风格演示：先给故事线，再给每页标题与要点。' }
+];
+
+const FILE_ACCEPT = 'image/*,.pdf,.md,.txt,.csv,.json,.js,.py,.ts,.tsx,.html,.css,.doc,.docx,.xlsx,.pptx';
+
+/* ==========================================================================
+   Home
+   ========================================================================== */
+
+export async function mountHome(ctx) {
+  const wasReset = () => {};
+  ctx.view.innerHTML = `
+    <div class="home">
+      <div class="home-head">
+        <div class="eyebrow">Local AI workspace</div>
+        <h1 class="home-logo">Cuti</h1>
+        <p class="home-tagline">把任意 AI API，变成你的研究、文档、演示与代码工作台。所有对话都在本机拥有自己的工作区。</p>
+      </div>
+      ${defaultProvider()?.type === 'demo' ? demoBanner() : ''}
+      <div class="home-composer" id="home-composer"></div>
+      <div class="home-suggestions">
+        <div class="zone-label">从这里开始</div>
+        ${suggestionsHtml()}
+      </div>
+      <div class="home-note">本地运行 · 数据不离开这台电脑 · 每个对话拥有独立工作区</div>
+    </div>`;
+
+  ctx.view.querySelector('.js-settings-link')?.addEventListener('click', () => ctx.navigate('#/settings'));
+
+  const composer = new Composer({
+    container: document.getElementById('home-composer'),
+    mode: 'home',
+    ctx,
+    placeholder: '给 Cuti 发消息… 它可以搜索、运行 Python、写文件',
+    onSend: async ({ text, files }) => {
+      const message = text || (files.length ? '请查看我上传的附件。' : '');
+      if (!message) return;
+      let conversation;
+      try {
+        conversation = await api('/api/conversations', {
+          method: 'POST',
+          body: {
+            title: '',
+            providerId: composer.providerId,
+            model: composer.model,
+            pluginIds: composer.getPluginIds()
+          }
+        });
+      } catch (err) {
+        toast(`无法创建对话：${err.message}`, { type: 'error' });
+        throw err;
+      }
+      const attachments = [];
+      if (files.length) {
+        for (const item of files) {
+          try {
+            composer.setBusyLabel(`上传 ${item.name}`);
+            const { attachment } = await uploadAttachment(conversation.conversation.id, item.file);
+            attachments.push(attachment);
+          } catch (err) {
+            toast(`附件「${item.name}」上传失败：${err.message}`, { type: 'error' });
+            ctx.navigate(`#/chat/${conversation.conversation.id}`);
+            throw err;
+          }
+        }
+      }
+      state.pendingSend = {
+        conversationId: conversation.conversation.id,
+        message,
+        attachments
+      };
+      ctx.refreshHistory();
+      ctx.navigate(`#/chat/${conversation.conversation.id}`);
+    }
+  });
+
+  ctx.view.querySelectorAll('[data-suggestion]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const prompt = SUGGESTIONS[Number(btn.dataset.suggestion)]?.prompt;
+      if (prompt) composer.submitNow(prompt);
+    });
+  });
+
+  const onNewChat = () => {
+    composer.clear();
+    composer.syncDefaults();
+    composer.focus();
+  };
+  window.addEventListener('cuti:new-chat', onNewChat);
+  composer.focus();
+
+  return () => {
+    window.removeEventListener('cuti:new-chat', onNewChat);
+    composer.destroy();
+  };
+}
+
+function demoBanner() {
+  return `<div class="demo-banner">
+    <div>
+      <div class="demo-title">Demo mode</div>
+      <p>当前使用本地演示引擎，不需要 API Key。工具调用是真实的；文字由模板生成。</p>
+    </div>
+    <button class="btn btn-sm js-settings-link">接入 API</button>
+  </div>`;
+}
+
+function suggestionsHtml() {
+  return `<div class="suggestion-grid">${SUGGESTIONS.map((item, index) => `
+    <button class="suggestion" data-suggestion="${index}">
+      <span><span class="suggestion-label">${esc(item.label)}</span><span class="suggestion-title">${esc(item.prompt.length > 46 ? item.prompt.slice(0, 44) + '…' : item.prompt)}</span></span>
+      ${icon('arrow-up-right', 16)}
+    </button>`).join('')}</div>`;
+}
+
+/* ==========================================================================
+   Chat view
+   ========================================================================== */
+
+export async function mountChat(ctx, id) {
+  ctx.view.classList.add('view-chat');
+  ctx.view.innerHTML = `<div class="chat-shell"><div class="chat-scroll"><div class="chat-inner"><div class="loading-line"><span class="loading-square"></span>载入对话</div></div></div></div>`;
+
+  let conversation;
+  try {
+    const data = await api(`/api/conversations/${id}`);
+    conversation = data.conversation;
+  } catch (err) {
+    ctx.setTopbar({
+      left: `<div class="chat-top-title"><div class="topbar-title">对话不存在</div></div>`
+    });
+    ctx.view.innerHTML = `<div class="page"><div class="panel-hero"><div class="panel-hero-copy"><div class="eyebrow">404</div><h1>找不到这个对话</h1><p class="panel-desc">${esc(err.message)}</p></div></div><a class="btn" href="#/">返回首页</a></div>`;
+    return () => {};
+  }
+
+  state.currentConversation = conversation;
+  let destroyed = false;
+  let streaming = false;
+  let userStopped = false;
+  let controller = null;
+  let live = null;
+  let liveEl = null;
+  let stickToBottom = true;
+  let drawerOpen = false;
+  let drawerEls = null;
+  let renderQueued = false;
+
+  ctx.view.innerHTML = `
+    <div class="chat-shell">
+      <div class="chat-scroll" id="chat-scroll">
+        <div class="chat-inner" id="chat-inner"></div>
+      </div>
+      <button class="to-bottom hidden" id="to-bottom" aria-label="回到底部">${icon('chevron-down', 17)}</button>
+      <div class="chat-composer-area">
+        <div class="chat-composer-inner" id="chat-composer"></div>
+      </div>
+    </div>`;
+
+  const scrollEl = document.getElementById('chat-scroll');
+  const inner = document.getElementById('chat-inner');
+  const toBottom = document.getElementById('to-bottom');
+
+  updateChatTopbar();
+  renderMessages();
+
+  const composer = new Composer({
+    container: document.getElementById('chat-composer'),
+    mode: 'chat',
+    ctx,
+    conversation,
+    placeholder: '继续对话… Enter 发送，Shift + Enter 换行',
+    onSend: async ({ text, attachments }) => {
+      sendMessage(text, attachments);
+    },
+    onStop: () => stopStreaming()
+  });
+
+  const onModelChanged = () => updateChatTopbar();
+  window.addEventListener('cuti:chat-model-changed', onModelChanged);
+  composer.focus();
+
+  /* ------------------------------- topbar -------------------------------- */
+
+  function updateChatTopbar() {
+    if (destroyed) return;
+    document.title = `${conversation.title || '对话'} · CutiAIBrowser`;
+    const modelInfo = displayModel(conversation.providerId, conversation.model);
+    const workspaceName = conversation.workspaceName || basename(conversation.workspaceDir);
+    ctx.setTopbar({
+      left: `<div class="chat-top-title">
+        <div class="topbar-title" id="chat-title">${esc(conversation.title || '新对话')}</div>
+        <div class="topbar-sub">${esc(modelInfo.providerName)} · ${esc(modelInfo.model)}${streaming ? ' · 生成中' : ''}</div>
+      </div>`,
+      actions: `<button class="top-chip" id="workspace-chip" title="${esc(conversation.workspaceDir)}">
+        ${icon('folder', 14)}<span>${esc(workspaceName)}</span>
+      </button>
+      <button class="icon-btn" id="chat-menu" title="对话操作" aria-label="对话操作">${icon('more', 18)}</button>`
+    });
+    document.getElementById('workspace-chip')?.addEventListener('click', openDrawer);
+    document.getElementById('chat-menu')?.addEventListener('click', openChatMenu);
+  }
+
+  /* ------------------------------ messages ------------------------------- */
+
+  function renderMessages() {
+    if (destroyed) return;
+    const messages = conversation.messages || [];
+    if (!messages.length && !live) {
+      inner.innerHTML = chatWelcome();
+      inner.querySelectorAll('[data-suggestion]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const prompt = SUGGESTIONS[Number(btn.dataset.suggestion)]?.prompt;
+          if (prompt) composer.submitNow(prompt);
+        });
+      });
+      return;
+    }
+    inner.innerHTML = messages.map((msg) => renderMessage(msg)).join('');
+    if (live) {
+      const wrapper = document.createElement('div');
+      wrapper.innerHTML = renderMessage(live, true);
+      liveEl = wrapper.firstElementChild;
+      inner.appendChild(liveEl);
+    }
+    bindCopyButtons();
+    requestAnimationFrame(() => scrollToBottom(false));
+  }
+
+  function bindCopyButtons() {
+    inner.querySelectorAll('[data-copy-msg]').forEach((btn) => {
+      if (btn.dataset.bound) return;
+      btn.dataset.bound = '1';
+      btn.addEventListener('click', async () => {
+        const msgId = btn.dataset.copyMsg;
+        const msg = msgId === 'live' ? live : conversation.messages.find((m) => m.id === msgId);
+        if (!msg?.content) return;
+        const ok = await copyText(msg.content);
+        toast(ok ? '已复制回复' : '复制失败', { type: ok ? 'success' : 'error' });
+      });
+    });
+  }
+
+  function renderLive() {
+    if (!live || destroyed) return;
+    if (!liveEl) {
+      const wrapper = document.createElement('div');
+      wrapper.innerHTML = renderMessage(live, true);
+      liveEl = wrapper.firstElementChild;
+      inner.appendChild(liveEl);
+    } else {
+      const wrapper = document.createElement('div');
+      wrapper.innerHTML = renderMessage(live, true);
+      const next = wrapper.firstElementChild;
+      liveEl.replaceWith(next);
+      liveEl = next;
+    }
+    bindCopyButtons();
+    if (stickToBottom) scrollToBottom(true);
+  }
+
+  function scheduleLiveRender() {
+    if (renderQueued) return;
+    renderQueued = true;
+    requestAnimationFrame(() => {
+      renderQueued = false;
+      renderLive();
+    });
+  }
+
+  /* ------------------------------ scrolling ------------------------------ */
+
+  function nearBottom() {
+    return scrollEl.scrollHeight - scrollEl.scrollTop - scrollEl.clientHeight < 140;
+  }
+
+  function scrollToBottom(force = true) {
+    if (!scrollEl) return;
+    if (force) scrollEl.scrollTop = scrollEl.scrollHeight;
+    toBottom.classList.add('hidden');
+    stickToBottom = true;
+  }
+
+  scrollEl.addEventListener('scroll', () => {
+    const near = nearBottom();
+    stickToBottom = near;
+    if (near) toBottom.classList.add('hidden');
+    else if ((conversation.messages?.length || 0) + (live ? 1 : 0) > 1) toBottom.classList.remove('hidden');
+  }, { passive: true });
+
+  toBottom.addEventListener('click', () => scrollToBottom(true));
+
+  /* ------------------------------ streaming ------------------------------ */
+
+  function sendMessage(text, attachments = []) {
+    if (streaming || destroyed) return;
+    const message = String(text || '').trim() || (attachments.length ? '请查看我上传的附件。' : '');
+    if (!message) return;
+    const userMessage = {
+      id: `local-${uid()}`,
+      role: 'user',
+      content: message,
+      attachments,
+      ts: new Date().toISOString()
+    };
+    conversation.messages.push(userMessage);
+    if (!conversation.title || conversation.title === '新对话') {
+      conversation.title = message.length > 26 ? `${message.slice(0, 26)}…` : message;
+      updateChatTopbar();
+      ctx.renameChat(conversation);
+    }
+    live = {
+      id: 'live',
+      role: 'assistant',
+      content: '',
+      reasoning: '',
+      toolCalls: [],
+      warnings: [],
+      ts: new Date().toISOString(),
+      model: conversation.model,
+      providerId: conversation.providerId,
+      usage: null
+    };
+    liveEl = null;
+    streaming = true;
+    userStopped = false;
+    state.streaming = true;
+    composer.setStreaming(true);
+    updateChatTopbar();
+    renderMessages();
+    stickToBottom = true;
+    requestAnimationFrame(() => scrollToBottom(true));
+    runStream(message, attachments);
+  }
+
+  async function runStream(message, attachments) {
+    controller = new AbortController();
+    let donePayload = null;
+    let streamError = '';
+    try {
+      await streamSSE('/api/chat', {
+        conversationId: conversation.id,
+        message,
+        attachments,
+        providerId: composer.providerId,
+        model: composer.model,
+        pluginIds: composer.getPluginIds()
+      }, {
+        signal: controller.signal,
+        onEvent: (event, data) => {
+          if (destroyed) return;
+          if (event === 'delta') {
+            live.content += data.text || '';
+            scheduleLiveRender();
+          } else if (event === 'reasoning') {
+            live.reasoning += data.text || '';
+            scheduleLiveRender();
+          } else if (event === 'tool') {
+            live.toolCalls.push({
+              id: data.id || uid('tool-'),
+              name: data.name,
+              args: data.args || {},
+              rawArgs: data.rawArgs || '',
+              status: 'running',
+              ts: new Date().toISOString()
+            });
+            scheduleLiveRender();
+          } else if (event === 'tool_result') {
+            const tool = live.toolCalls.find((t) => t.id === data.id);
+            if (tool) {
+              tool.status = data.status || 'done';
+              tool.result = data.result || '';
+              tool.duration = data.duration;
+            }
+            scheduleLiveRender();
+          } else if (event === 'warning') {
+            live.warnings = live.warnings || [];
+            live.warnings.push(data.message);
+            scheduleLiveRender();
+          } else if (event === 'usage') {
+            live.usage = data.usage;
+          } else if (event === 'error') {
+            streamError = data.message || '生成失败';
+            live.error = streamError;
+            scheduleLiveRender();
+          } else if (event === 'done') {
+            donePayload = data;
+          } else if (event === 'meta') {
+            conversation.providerId = data.provider?.id || conversation.providerId;
+            conversation.model = data.model || conversation.model;
+          }
+        }
+      });
+    } catch (err) {
+      if (err.name === 'AbortError' || controller.signal.aborted) {
+        // stopped by the user or by navigation
+      } else {
+        streamError = err.message || '网络错误';
+        if (live) {
+          live.error = streamError;
+          renderLive();
+        }
+        toast(streamError, { type: 'error' });
+      }
+    }
+
+    if (destroyed) return;
+
+    if (donePayload?.message) {
+      conversation.messages.push(donePayload.message);
+      conversation.title = donePayload.conversation?.title || conversation.title;
+      conversation.updatedAt = donePayload.conversation?.updatedAt || new Date().toISOString();
+      live = null;
+      liveEl = null;
+      streaming = false;
+      state.streaming = false;
+      composer.setStreaming(false);
+      updateChatTopbar();
+      renderMessages();
+      ctx.renameChat({ ...conversation, title: conversation.title });
+      ctx.refreshNotifications();
+      composer.focus();
+    } else if (userStopped) {
+      await finishStopped();
+    } else {
+      // connection ended without a done event
+      if (live) {
+        if (!live.error) live.error = streamError || '连接意外中断，请重试。';
+        renderLive();
+      }
+      streaming = false;
+      state.streaming = false;
+      composer.setStreaming(false);
+      updateChatTopbar();
+      await sleep(500);
+      await reloadConversation();
+    }
+  }
+
+  async function finishStopped() {
+    streaming = false;
+    state.streaming = false;
+    composer.setStreaming(false);
+    updateChatTopbar();
+    toast('已停止生成', { type: 'default' });
+    await sleep(800);
+    await reloadConversation();
+    composer.focus();
+  }
+
+  function stopStreaming() {
+    if (!streaming || !controller) return;
+    userStopped = true;
+    try { controller.abort(); } catch { /* noop */ }
+  }
+
+  async function reloadConversation() {
+    if (destroyed) return;
+    try {
+      const data = await api(`/api/conversations/${conversation.id}`);
+      conversation = data.conversation;
+      state.currentConversation = conversation;
+      live = null;
+      liveEl = null;
+      updateChatTopbar();
+      renderMessages();
+      ctx.renameChat(conversation);
+    } catch (err) {
+      toast(`刷新对话失败：${err.message}`, { type: 'error' });
+    }
+  }
+
+  /* ------------------------------ chat menu ------------------------------ */
+
+  function openChatMenu() {
+    openModal({
+      title: conversation.title || '对话',
+      body: `<div class="stack-8">
+        <div class="mini">${esc(fmtDate(conversation.updatedAt))} · ${esc(conversation.workspaceDir || '')}</div>
+        <div class="notice"><div>对话工作区独立保存在磁盘上。删除对话不会删除其中的文件。</div></div>
+      </div>`,
+      actions: [
+        { label: '取消', variant: 'outline' },
+        {
+          label: '重命名',
+          variant: 'outline',
+          onClick: () => {
+            setTimeout(async () => {
+              const title = await promptDialog({ title: '重命名对话', label: '名称', value: conversation.title || '', confirmLabel: '保存' });
+              if (!title) return;
+              const data = await api(`/api/conversations/${conversation.id}`, { method: 'PATCH', body: { title } });
+              conversation = { ...conversation, ...data.conversation };
+              state.currentConversation = conversation;
+              updateChatTopbar();
+              ctx.renameChat(conversation);
+            }, 0);
+          }
+        },
+        {
+          label: '复制全部',
+          variant: 'outline',
+          onClick: async () => {
+            const md = conversation.messages.map((m) => `## ${m.role === 'user' ? '你' : 'Cuti'}\n\n${m.content || ''}`).join('\n\n---\n\n');
+            const ok = await copyText(md);
+            toast(ok ? '完整对话已复制为 Markdown' : '复制失败', { type: ok ? 'success' : 'error' });
+          }
+        },
+        {
+          label: '导出 Markdown',
+          variant: 'outline',
+          onClick: () => {
+            const md = [`# ${conversation.title || 'Cuti 对话'}`, '', `工作区：${conversation.workspaceDir || ''}`, '']
+              .concat(conversation.messages.map((m) => `## ${m.role === 'user' ? '你' : 'Cuti'}\n\n${m.content || ''}\n`))
+              .join('\n');
+            downloadText(`${conversation.title || 'cuti-chat'}.md`, md);
+          }
+        },
+        {
+          label: '打开工作区',
+          variant: 'outline',
+          onClick: async () => { await api(`/api/workspaces/${conversation.id}/open`, { method: 'POST' }); }
+        },
+        {
+          label: '删除对话',
+          variant: 'outline',
+          onClick: () => {
+            setTimeout(async () => {
+              const ok = await confirmDialog({
+                title: '删除对话',
+                message: '聊天记录会被删除，工作区文件保留。确定继续？',
+                confirmLabel: '删除',
+                danger: true
+              });
+              if (!ok) return;
+              await api(`/api/conversations/${conversation.id}`, { method: 'DELETE' });
+              ctx.refreshHistory();
+              toast('对话已删除，工作区文件已保留', { type: 'success' });
+              ctx.navigate('#/');
+            }, 0);
+          }
+        }
+      ]
+    });
+  }
+
+  /* ----------------------------- workspace drawer ------------------------ */
+
+  async function openDrawer() {
+    if (drawerOpen) return;
+    drawerOpen = true;
+    const backdrop = document.createElement('div');
+    backdrop.className = 'drawer-backdrop open';
+    const drawer = document.createElement('aside');
+    drawer.className = 'drawer';
+    drawer.setAttribute('aria-label', '工作区文件');
+    drawer.innerHTML = `
+      <div class="drawer-head">
+        <div class="drawer-title">工作区 · ${esc(conversation.workspaceName || basename(conversation.workspaceDir))}</div>
+        <button class="icon-btn" data-drawer-refresh title="刷新" aria-label="刷新">${icon('refresh', 17)}</button>
+        <button class="icon-btn" data-drawer-close title="关闭" aria-label="关闭">${icon('x', 18)}</button>
+      </div>
+      <div class="drawer-sub" title="${esc(conversation.workspaceDir)}">${esc(conversation.workspaceDir)}</div>
+      <div class="drawer-toolbar">
+        <button class="btn btn-outline btn-sm" data-drawer-open-folder">${icon('folder-open', 14)}在资源管理器中打开</button>
+        <button class="btn btn-outline btn-sm" data-drawer-docs>${icon('file', 14)}在文档中编辑</button>
+      </div>
+      <div class="drawer-list" data-file-list><div class="loading-line"><span class="loading-square"></span>读取文件</div></div>`;
+    document.body.appendChild(backdrop);
+    document.body.appendChild(drawer);
+    drawerEls = { backdrop, drawer };
+    requestAnimationFrame(() => drawer.classList.add('open'));
+
+    const close = () => closeDrawer();
+    backdrop.addEventListener('click', close);
+    drawer.querySelector('[data-drawer-close]')?.addEventListener('click', close);
+    drawer.querySelector('[data-drawer-refresh]')?.addEventListener('click', loadFiles);
+    drawer.querySelector('[data-drawer-open-folder]')?.addEventListener('click', async () => {
+      try {
+        await api(`/api/workspaces/${conversation.id}/open`, { method: 'POST' });
+      } catch (err) { toast(err.message, { type: 'error' }); }
+    });
+    drawer.querySelector('[data-drawer-docs]')?.addEventListener('click', () => {
+      closeDrawer();
+      ctx.navigate(`#/docs?scope=${encodeURIComponent(conversation.id)}`);
+    });
+    await loadFiles();
+  }
+
+  async function loadFiles() {
+    const list = drawerEls?.drawer.querySelector('[data-file-list]');
+    if (!list) return;
+    list.innerHTML = `<div class="loading-line"><span class="loading-square"></span>读取文件</div>`;
+    try {
+      const data = await api(`/api/workspaces/${conversation.id}/files?recursive=1`);
+      if (!data.items.length) {
+        list.innerHTML = `<div class="drawer-empty">工作区还是空的。让 Cuti 创建文件，或上传一个附件。</div>`;
+        return;
+      }
+      list.innerHTML = data.items.map((file) => `
+        <button class="drawer-file" data-file-path="${esc(file.path)}">
+          ${icon(/\.(png|jpe?g|webp|gif|svg)$/i.test(file.name) ? 'image' : /\.(md|txt)$/i.test(file.name) ? 'file' : 'code', 15)}
+          <span class="path" title="${esc(file.path)}">${esc(file.path)}</span>
+          <span class="size">${fmtBytes(file.size)}</span>
+        </button>`).join('');
+      list.querySelectorAll('[data-file-path]').forEach((btn) => {
+        btn.addEventListener('click', () => previewFile(btn.dataset.filePath));
+      });
+    } catch (err) {
+      list.innerHTML = `<div class="drawer-empty">${esc(err.message)}</div>`;
+    }
+  }
+
+  function closeDrawer() {
+    if (!drawerEls) return;
+    const { backdrop, drawer } = drawerEls;
+    drawer.classList.remove('open');
+    backdrop.remove();
+    setTimeout(() => drawer.remove(), 200);
+    drawerEls = null;
+    drawerOpen = false;
+  }
+
+  async function previewFile(filePath) {
+    const url = `/api/workspace-file?scope=${encodeURIComponent(conversation.id)}&path=${encodeURIComponent(filePath)}`;
+    if (/\.(png|jpe?g|webp|gif|svg)$/i.test(filePath)) {
+      openModal({
+        title: filePath,
+        wide: true,
+        body: `<div class="file-viewer"><img src="${esc(url)}" alt="${esc(filePath)}" /></div>`,
+        actions: [
+          { label: '下载', variant: 'outline', onClick: () => { window.open(`${url}&download=1`, '_blank'); } },
+          { label: '关闭', variant: 'primary' }
+        ]
+      });
+      return;
+    }
+    try {
+      const data = await api(`/api/workspaces/${conversation.id}/file?path=${encodeURIComponent(filePath)}`);
+      openModal({
+        title: filePath,
+        wide: true,
+        body: `<div class="file-viewer"><pre>${esc(data.content)}</pre></div>`,
+        actions: [
+          { label: '下载', variant: 'outline', onClick: () => { window.open(`${url}&download=1`, '_blank'); } },
+          { label: '关闭', variant: 'primary' }
+        ]
+      });
+    } catch (err) {
+      toast(err.message, { type: 'error' });
+    }
+  }
+
+  /* --------------------------- pending auto-send ------------------------- */
+
+  if (state.pendingSend && state.pendingSend.conversationId === conversation.id) {
+    const pending = state.pendingSend;
+    state.pendingSend = null;
+    setTimeout(() => sendMessage(pending.message, pending.attachments || []), 60);
+  }
+
+  /* -------------------------------- cleanup ------------------------------ */
+
+  return () => {
+    destroyed = true;
+    window.removeEventListener('cuti:chat-model-changed', onModelChanged);
+    try { controller?.abort(); } catch { /* noop */ }
+    composer.destroy();
+    closeDrawer();
+    if (state.currentConversation?.id === conversation.id) state.currentConversation = null;
+    state.streaming = false;
+  };
+}
+
+function chatWelcome() {
+  return `<div class="chat-welcome">
+    <div class="eyebrow">New conversation</div>
+    <div class="chat-welcome-logo">Cuti</div>
+    <p>这个对话已经拥有一个独立工作区。你可以让我查资料、写代码、创建文件，或把结果整理成一份文档。</p>
+    ${suggestionsHtml()}
+  </div>`;
+}
+
+function basename(value) {
+  return String(value || '').split(/[\\/]/).filter(Boolean).pop() || 'workspace';
+}
+
+function downloadText(filename, text) {
+  const blob = new Blob([text], { type: 'text/markdown;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename.replace(/[\\/:*?"<>|]/g, '-');
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 5000);
+}
+
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+/* ==========================================================================
+   Message rendering
+   ========================================================================== */
+
+function renderMessage(msg, isLive = false) {
+  if (msg.role === 'user') {
+    const convId = state.currentConversation?.id;
+    const attachments = Array.isArray(msg.attachments) ? msg.attachments : [];
+    const attachmentHtml = attachments.length ? `<div class="attach-line">${attachments.map((att) => {
+      const url = convId && att.path ? `/api/workspace-file?scope=${encodeURIComponent(convId)}&path=${encodeURIComponent(att.path)}` : '';
+      if (url && /^image\//.test(att.mime || '')) {
+        return `<a href="${esc(url)}" target="_blank" rel="noopener"><img class="bubble-image" src="${esc(url)}" alt="${esc(att.name)}" loading="lazy" /></a>`;
+      }
+      return `<span>${icon('paperclip', 12)} ${esc(att.name)}${att.size ? ` · ${fmtBytes(att.size)}` : ''}</span>`;
+    }).join('')}</div>` : '';
+    return `<div class="msg msg-user">
+      <div class="bubble">${esc(msg.content || '')}${attachmentHtml}</div>
+    </div>`;
+  }
+
+  const usage = msg.usage?.totalTokens ? ` · ${fmtNumber(msg.usage.totalTokens)} tokens` : '';
+  const meta = [msg.model || state.currentConversation?.model, timeOnly(msg.ts), isLive ? '生成中' : usage]
+    .filter(Boolean).join(' · ');
+  return `<div class="msg msg-assistant" data-message="${esc(msg.id)}">
+    <div class="msg-avatar" aria-hidden="true">C</div>
+    <div class="msg-body">
+      <div class="msg-head">
+        <span class="msg-author">Cuti</span>
+        <span class="msg-meta">${esc(meta)}</span>
+      </div>
+      ${renderAssistantBody(msg, isLive)}
+      <div class="msg-actions">
+        ${msg.content ? `<button class="icon-btn small" data-copy-msg="${esc(msg.id)}" title="复制回复" aria-label="复制回复">${icon('copy', 14)}</button>` : ''}
+      </div>
+    </div>
+  </div>`;
+}
+
+function renderAssistantBody(msg, isLive) {
+  const tools = Array.isArray(msg.toolCalls) ? msg.toolCalls : [];
+  const warnings = Array.isArray(msg.warnings) ? msg.warnings : [];
+  let html = '';
+  if (msg.reasoning) {
+    html += `<details class="reasoning" ${isLive && !msg.content ? 'open' : ''}>
+      <summary>思考过程</summary>
+      <div class="reasoning-body">${esc(msg.reasoning)}</div>
+    </details>`;
+  }
+  html += tools.map(renderToolCard).join('');
+  html += warnings.map((warning) => `<div class="chat-warning">${esc(warning)}</div>`).join('');
+  if (msg.content) {
+    html += renderMarkdown(msg.content);
+    if (isLive) html += '<span class="stream-caret" aria-label="生成中"></span>';
+  } else if (isLive) {
+    html += `<div class="stream-placeholder">正在处理<span class="stream-caret" aria-label="生成中"></span></div>`;
+  }
+  if (msg.error) {
+    html += `<div class="msg-error"><div class="err-label">Error</div>${esc(msg.error)}</div>`;
+  }
+  return html;
+}
+
+function renderToolCard(tool) {
+  const status = tool.status || 'done';
+  const statusText = status === 'running'
+    ? '运行中'
+    : status === 'error'
+      ? '失败'
+      : tool.duration
+        ? `${Math.max(1, Math.round(tool.duration))} ms`
+        : '完成';
+  const args = tool.args && Object.keys(tool.args).length
+    ? JSON.stringify(tool.args, null, 2)
+    : (tool.rawArgs || '{}');
+  return `<div class="tool-card ${status === 'running' ? 'running' : status === 'error' ? 'error' : ''}">
+    <div class="tool-head">
+      ${icon('terminal', 13)}
+      <span class="tool-name">${esc(tool.name || 'tool')}</span>
+      <span class="tool-status">${statusText}</span>
+    </div>
+    <div class="tool-body">
+      <details class="tool-args">
+        <summary>调用参数</summary>
+        <pre>${esc(truncateText(args, 5000))}</pre>
+      </details>
+      ${tool.result !== undefined && tool.result !== '' ? `
+        <div class="tool-result-label">输出</div>
+        <div class="tool-result ${status === 'error' ? 'tool-error-text' : ''}">${esc(truncateText(String(tool.result), 7000))}</div>` : ''}
+    </div>
+  </div>`;
+}
+
+function truncateText(value, max) {
+  const text = String(value ?? '');
+  return text.length > max ? `${text.slice(0, max)}\n…（已截断）` : text;
+}
+
+/* ==========================================================================
+   Composer
+   ========================================================================== */
+
+class Composer {
+  constructor(options) {
+    this.container = options.container;
+    this.mode = options.mode;
+    this.ctx = options.ctx;
+    this.getConversation = options.getConversation || (() => (this.mode === 'chat' ? this.conversation : null));
+    this.onSend = options.onSend;
+    this.onStop = options.onStop;
+    this.placeholder = options.placeholder || '给 Cuti 发消息…';
+    this.conversation = options.conversation || state.currentConversation || null;
+    this.destroyed = false;
+    this.abortController = new AbortController();
+    this.attachments = [];
+    this.streaming = false;
+    this.busy = false;
+    this.busyLabel = '';
+    this.popoverKind = null;
+
+    const provider = providerById(this.conversation?.providerId || state.draft.providerId) || defaultProvider();
+    this.providerId = provider?.id || 'demo';
+    this.model = this.conversation?.model || state.draft.model || provider?.model || provider?.models?.[0] || '';
+    this.pluginIds = [...(this.conversation?.pluginIds || state.draft.pluginIds || enabledPluginIds())];
+
+    this.render();
+    this.bind();
+    this.refreshSendState();
+  }
+
+  render() {
+    this.container.innerHTML = `
+      <div class="composer" data-composer>
+        <div class="composer-attachments hidden" data-attachments></div>
+        <textarea data-input rows="1" placeholder="${esc(this.placeholder)}" aria-label="消息输入"></textarea>
+        <div class="composer-toolbar">
+          <input type="file" multiple hidden data-file-input accept="${FILE_ACCEPT}" />
+          <button class="tool-btn" data-attach title="添加附件">${icon('paperclip', 15)}<span class="attach-label">附件</span></button>
+          <button class="tool-btn model-toggle" data-model-toggle aria-expanded="false" title="选择模型">
+            ${icon('layers', 14)}<span class="model-name" data-model-label></span>${icon('chevron-down', 12)}
+          </button>
+          <button class="tool-btn" data-plugin-toggle aria-expanded="false" title="选择插件与技能">
+            ${icon('puzzle', 14)}<span data-plugin-label></span>${icon('chevron-down', 12)}
+          </button>
+          <span class="spacer"></span>
+          <button class="send-btn" data-send title="发送" aria-label="发送" disabled>${icon('arrow-up', 18)}</button>
+        </div>
+      </div>
+      <div class="composer-hint">
+        <div class="hint-left"><span>Enter 发送</span><span>Shift + Enter 换行</span></div>
+        <span>${this.mode === 'chat' ? 'Workspace chat' : 'Local workspace'}</span>
+      </div>`;
+    this.el = this.container.querySelector('[data-composer]');
+    this.input = this.container.querySelector('[data-input]');
+    this.sendBtn = this.container.querySelector('[data-send]');
+    this.attachRoot = this.container.querySelector('[data-attachments]');
+    this.fileInput = this.container.querySelector('[data-file-input]');
+    this.modelLabel = this.container.querySelector('[data-model-label]');
+    this.pluginLabel = this.container.querySelector('[data-plugin-label]');
+    this.refreshHeader();
+  }
+
+  bind() {
+    const signal = this.abortController.signal;
+    this.input.addEventListener('input', () => { this.autoGrow(); this.refreshSendState(); });
+    this.input.addEventListener('keydown', (event) => {
+      if (event.key === 'Enter' && !event.shiftKey && !event.isComposing && event.keyCode !== 229) {
+        event.preventDefault();
+        this.submit();
+      }
+    });
+    this.input.addEventListener('focus', () => this.closePopover());
+    this.sendBtn.addEventListener('click', () => {
+      if (this.streaming) this.onStop?.();
+      else this.submit();
+    });
+    this.container.querySelector('[data-attach]')?.addEventListener('click', () => this.fileInput.click());
+    this.fileInput.addEventListener('change', () => {
+      this.addFiles([...this.fileInput.files || []]);
+      this.fileInput.value = '';
+    });
+    this.container.querySelector('[data-model-toggle]')?.addEventListener('click', (event) => {
+      event.stopPropagation();
+      this.togglePopover('model');
+    });
+    this.container.querySelector('[data-plugin-toggle]')?.addEventListener('click', (event) => {
+      event.stopPropagation();
+      this.togglePopover('plugins');
+    });
+    this.el.addEventListener('paste', (event) => {
+      const files = [...(event.clipboardData?.files || [])];
+      if (files.length) {
+        event.preventDefault();
+        this.addFiles(files);
+      }
+    });
+    this.el.addEventListener('dragover', (event) => {
+      event.preventDefault();
+      this.el.classList.add('dragover');
+    });
+    this.el.addEventListener('dragleave', (event) => {
+      if (!this.el.contains(event.relatedTarget)) this.el.classList.remove('dragover');
+    });
+    this.el.addEventListener('drop', (event) => {
+      event.preventDefault();
+      this.el.classList.remove('dragover');
+      const files = [...(event.dataTransfer?.files || [])];
+      if (files.length) this.addFiles(files);
+    });
+    this.attachRoot.addEventListener('click', (event) => {
+      const btn = event.target.closest('[data-remove-attachment]');
+      if (btn) this.removeAttachment(btn.dataset.removeAttachment);
+    });
+    document.addEventListener('click', (event) => {
+      if (!this.popoverKind) return;
+      if (event.target.closest('[data-popover]') || event.target.closest('[data-model-toggle]') || event.target.closest('[data-plugin-toggle]')) return;
+      this.closePopover();
+    }, { signal });
+    document.addEventListener('keydown', (event) => {
+      if (event.key === 'Escape' && this.popoverKind) {
+        event.stopPropagation();
+        this.closePopover();
+      }
+    }, { signal });
+  }
+
+  autoGrow() {
+    this.input.style.height = 'auto';
+    this.input.style.height = `${Math.min(210, this.input.scrollHeight)}px`;
+  }
+
+  refreshHeader() {
+    const provider = providerById(this.providerId);
+    const label = provider ? `${provider.name} · ${this.model || '默认'}` : (this.model || '选择模型');
+    if (this.modelLabel) {
+      this.modelLabel.textContent = label;
+      this.modelLabel.title = label;
+    }
+    if (this.pluginLabel) this.pluginLabel.textContent = `插件 · ${this.pluginIds.length}`;
+  }
+
+  refreshSendState() {
+    if (!this.sendBtn) return;
+    if (this.streaming) {
+      this.sendBtn.disabled = false;
+      this.sendBtn.classList.add('stop');
+      this.sendBtn.innerHTML = icon('stop', 16);
+      this.sendBtn.title = '停止生成';
+      this.sendBtn.setAttribute('aria-label', '停止生成');
+      return;
+    }
+    this.sendBtn.classList.remove('stop');
+    this.sendBtn.innerHTML = icon('arrow-up', 18);
+    this.sendBtn.title = '发送';
+    this.sendBtn.setAttribute('aria-label', '发送');
+    const hasText = Boolean(this.input?.value.trim());
+    const hasFiles = this.attachments.length > 0;
+    const prepping = this.attachments.some((a) => a.status === 'uploading' || a.status === 'error');
+    this.sendBtn.disabled = this.busy || prepping || (!hasText && !hasFiles);
+  }
+
+  setStreaming(value) {
+    this.streaming = Boolean(value);
+    this.refreshSendState();
+  }
+
+  setBusy(value, label = '') {
+    this.busy = Boolean(value);
+    this.busyLabel = label;
+    if (this.input) this.input.disabled = this.busy;
+    this.sendBtn.disabled = this.busy;
+    this.refreshSendState();
+    if (this.busy) {
+      this.sendBtn.innerHTML = '<span class="loading-square" style="background:#fff"></span>';
+    }
+  }
+
+  setBusyLabel(label) {
+    this.busyLabel = label;
+  }
+
+  async submit() {
+    if (this.streaming) { this.onStop?.(); return; }
+    if (this.busy) return;
+    if (this.attachments.some((a) => a.status === 'uploading')) {
+      toast('附件仍在上传，请稍候', { type: 'default' });
+      return;
+    }
+    if (this.attachments.some((a) => a.status === 'error')) {
+      toast('请先移除上传失败的附件', { type: 'error' });
+      return;
+    }
+    const text = this.input.value.trim();
+    const ready = this.attachments.filter((a) => a.status === 'ready');
+    const hasFiles = this.mode === 'home' ? this.attachments.length > 0 : ready.length > 0;
+    if (!text && !hasFiles) return;
+    this.setBusy(true);
+    try {
+      if (this.mode === 'home') {
+        await this.onSend({ text, files: this.attachments.map((a) => a), attachments: [] });
+      } else {
+        await this.onSend({ text, files: [], attachments: ready.map((a) => a.meta).filter(Boolean) });
+      }
+      this.clear();
+    } catch (err) {
+      if (!this.destroyed) toast(err.message || '发送失败', { type: 'error' });
+    } finally {
+      if (!this.destroyed) {
+        this.busy = false;
+        this.setBusy(false);
+        this.refreshSendState();
+      }
+    }
+  }
+
+  submitNow(text) {
+    if (this.streaming) return;
+    this.input.value = text;
+    this.input.focus();
+    this.autoGrow();
+    this.refreshSendState();
+    this.submit();
+  }
+
+  clear() {
+    if (!this.input) return;
+    this.input.value = '';
+    this.input.style.height = 'auto';
+    this.clearAttachments();
+    this.refreshSendState();
+  }
+
+  focus() {
+    if (this.destroyed) return;
+    requestAnimationFrame(() => this.input?.focus());
+  }
+
+  getPluginIds() {
+    return [...this.pluginIds];
+  }
+
+  syncDefaults() {
+    const provider = providerById(state.draft.providerId) || defaultProvider();
+    this.providerId = provider?.id || 'demo';
+    this.model = state.draft.model || provider?.model || provider?.models?.[0] || '';
+    this.pluginIds = [...(state.draft.pluginIds || enabledPluginIds())];
+    this.refreshHeader();
+  }
+
+  /* ------------------------------ attachments ---------------------------- */
+
+  addFiles(files) {
+    if (!files.length) return;
+    const remaining = Math.max(0, 6 - this.attachments.length);
+    if (!remaining) { toast('每条消息最多 6 个附件', { type: 'default' }); return; }
+    for (const file of files.slice(0, remaining)) {
+      if (file.size > 20 * 1024 * 1024) {
+        toast(`「${file.name}」超过 20MB 上限`, { type: 'error' });
+        continue;
+      }
+      const item = {
+        id: uid('att-'),
+        name: file.name,
+        size: file.size,
+        mime: file.type || 'application/octet-stream',
+        file,
+        status: this.mode === 'chat' ? 'uploading' : 'local',
+        previewUrl: file.type?.startsWith('image/') ? URL.createObjectURL(file) : '',
+        meta: null
+      };
+      this.attachments.push(item);
+      if (this.mode === 'chat' && this.conversation) this.uploadItem(item);
+    }
+    this.renderAttachments();
+    this.refreshSendState();
+  }
+
+  async uploadItem(item) {
+    try {
+      const { attachment } = await uploadAttachment(this.conversation.id, item.file);
+      item.meta = attachment;
+      item.status = 'ready';
+      this.renderAttachments();
+      this.refreshSendState();
+    } catch (err) {
+      item.status = 'error';
+      this.renderAttachments();
+      this.refreshSendState();
+      toast(`附件上传失败：${err.message}`, { type: 'error' });
+    }
+  }
+
+  removeAttachment(id) {
+    const item = this.attachments.find((a) => a.id === id);
+    if (item?.previewUrl) URL.revokeObjectURL(item.previewUrl);
+    this.attachments = this.attachments.filter((a) => a.id !== id);
+    this.renderAttachments();
+    this.refreshSendState();
+  }
+
+  clearAttachments() {
+    for (const item of this.attachments) if (item.previewUrl) URL.revokeObjectURL(item.previewUrl);
+    this.attachments = [];
+    this.renderAttachments();
+  }
+
+  renderAttachments() {
+    if (!this.attachRoot) return;
+    this.attachRoot.classList.toggle('hidden', !this.attachments.length);
+    this.attachRoot.innerHTML = this.attachments.map((item) => `
+      <span class="attachment-chip ${item.status === 'uploading' ? 'pending' : ''}" title="${esc(item.name)}">
+        ${item.previewUrl ? `<img src="${esc(item.previewUrl)}" alt="" />` : icon(item.mime?.startsWith('image/') ? 'image' : 'file', 14)}
+        <span class="name">${esc(item.name)}</span>
+        <span class="mini">${item.status === 'uploading' ? '上传中' : item.status === 'error' ? '失败' : ''}</span>
+        <button class="remove" data-remove-attachment="${esc(item.id)}" aria-label="移除附件">${icon('x', 11)}</button>
+      </span>`).join('');
+  }
+
+  /* ------------------------------- popovers ------------------------------ */
+
+  togglePopover(kind) {
+    if (this.popoverKind === kind) this.closePopover();
+    else this.openPopover(kind);
+  }
+
+  openPopover(kind) {
+    this.closePopover();
+    this.popoverKind = kind;
+    const html = kind === 'model' ? this.modelPopoverHtml() : this.pluginPopoverHtml();
+    const wrapper = document.createElement('div');
+    wrapper.className = 'composer-popover';
+    wrapper.setAttribute('data-popover', kind);
+    wrapper.innerHTML = html;
+    this.el.appendChild(wrapper);
+    const rect = wrapper.getBoundingClientRect();
+    if (rect.top < 70) {
+      wrapper.style.maxHeight = `${Math.max(180, rect.bottom - 70)}px`;
+    }
+    this.el.querySelector('[data-model-toggle]')?.setAttribute('aria-expanded', String(kind === 'model'));
+    this.el.querySelector('[data-plugin-toggle]')?.setAttribute('aria-expanded', String(kind === 'plugins'));
+    if (kind === 'model') this.bindModelPopover(wrapper);
+    else this.bindPluginPopover(wrapper);
+    wrapper.querySelector('[data-close-popover]')?.addEventListener('click', () => this.closePopover());
+    wrapper.querySelector('[data-open-settings]')?.addEventListener('click', (event) => {
+      event.stopPropagation();
+      this.closePopover();
+      this.ctx.navigate('#/settings');
+    });
+    wrapper.addEventListener('click', (event) => event.stopPropagation());
+  }
+
+  closePopover() {
+    if (!this.popoverKind) return;
+    this.el?.querySelector('[data-popover]')?.remove();
+    this.popoverKind = null;
+    this.el?.querySelector('[data-model-toggle]')?.setAttribute('aria-expanded', 'false');
+    this.el?.querySelector('[data-plugin-toggle]')?.setAttribute('aria-expanded', 'false');
+  }
+
+  modelPopoverHtml() {
+    const providers = state.settings?.providers || [];
+    const groups = providers.map((provider) => {
+      const models = provider.models?.length ? provider.models : (provider.model ? [provider.model] : []);
+      if (!models.length) models.push('');
+      const rows = models.map((model) => {
+        const active = provider.id === this.providerId && model === this.model;
+        return `<button class="popover-option ${active ? 'active' : ''}" data-model-provider="${esc(provider.id)}" data-model-name="${esc(model)}">
+          <span class="check">${active ? '✓' : ''}</span>
+          <span>${esc(model || '默认模型')}</span>
+          ${provider.id === 'demo' ? '<span class="option-meta">demo</span>' : active ? '<span class="option-meta">current</span>' : ''}
+        </button>`;
+      }).join('');
+      return `<div class="popover-section">
+        <div class="popover-group-label">${esc(provider.name)}${provider.type === 'demo' ? ' · 无需 Key' : provider.hasKey ? ' · 已配置 Key' : ' · 缺少 Key'}</div>
+        ${rows}
+      </div>`;
+    }).join('');
+    return `<div class="popover-head">
+      <span class="popover-title">选择模型</span>
+      <button class="icon-btn small" data-close-popover aria-label="关闭">${icon('x', 14)}</button>
+    </div>
+    <div class="popover-note">对话内切换只影响当前对话；新对话会沿用最近的选择。</div>
+    ${groups || '<div class="popover-note">尚未配置提供商。</div>'}
+    <div class="popover-footer">
+      <button class="btn btn-outline btn-sm" data-open-settings>管理 API</button>
+      <span class="mini">${providers.length} 个提供商</span>
+    </div>`;
+  }
+
+  bindModelPopover(wrapper) {
+    wrapper.querySelectorAll('[data-model-provider]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const providerId = btn.dataset.modelProvider;
+        const model = btn.dataset.modelName;
+        this.providerId = providerId;
+        this.model = model;
+        if (this.mode === 'chat' && this.conversation) {
+          this.conversation.providerId = providerId;
+          this.conversation.model = model;
+          if (state.currentConversation?.id === this.conversation.id) {
+            state.currentConversation.providerId = providerId;
+            state.currentConversation.model = model;
+          }
+          try {
+            await api(`/api/conversations/${this.conversation.id}`, { method: 'PATCH', body: { providerId, model } });
+          } catch (err) {
+            toast(`切换模型失败：${err.message}`, { type: 'error' });
+          }
+        } else {
+          state.draft.providerId = providerId;
+          state.draft.model = model;
+        }
+        state.settings.activeProviderId = providerId;
+        state.settings.activeModel = model;
+        api('/api/settings', { method: 'PUT', body: { activeProviderId: providerId, activeModel: model } }).catch(() => {});
+        this.refreshHeader();
+        this.closePopover();
+        if (this.mode === 'chat') window.dispatchEvent(new CustomEvent('cuti:chat-model-changed'));
+      });
+    });
+  }
+
+  pluginPopoverHtml() {
+    const catalog = state.plugins?.catalog || [];
+    const tools = catalog.filter((item) => item.type === 'tool');
+    const skills = catalog.filter((item) => item.type === 'skill');
+    const mcpServers = state.plugins?.mcpServers || [];
+    const option = (item, id = item.id, name = item.name, meta = item.source) => {
+      const active = this.pluginIds.includes(id);
+      return `<button class="popover-option plugin-picker-option ${active ? 'active' : ''}" data-plugin-id="${esc(id)}" data-search-text="${esc(`${name} ${item.description || ''}`.toLowerCase())}">
+        <span class="check">${active ? '✓' : ''}</span>
+        <span>${esc(name)}</span>
+        <span class="option-meta">${esc(meta || '')}</span>
+      </button>`;
+    };
+    const mcpRows = mcpServers.length ? `<div class="popover-section">
+      <div class="popover-group-label">MCP 服务器</div>
+      ${mcpServers.map((server) => option({ description: server.command }, `mcp:${server.id}`, server.name, 'MCP')).join('')}
+    </div>` : '';
+    return `<div class="popover-head">
+      <span class="popover-title">插件与技能</span>
+      <button class="icon-btn small" data-close-popover aria-label="关闭">${icon('x', 14)}</button>
+    </div>
+    <div class="popover-note">工具会真实执行；技能会把方法论注入系统提示。改动只影响当前${this.mode === 'chat' ? '对话' : '新对话'}。</div>
+    <div class="popover-head" style="border-bottom:1px solid #000;padding:8px 12px;position:static">
+      <input class="input input-sm" data-plugin-search placeholder="筛选能力…" style="border-width:1px" />
+    </div>
+    <div data-plugin-rows>
+      <div class="popover-section">
+        <div class="popover-group-label">工具</div>
+        ${tools.map((item) => option(item)).join('')}
+      </div>
+      <div class="popover-section">
+        <div class="popover-group-label">技能</div>
+        ${skills.map((item) => option(item)).join('')}
+      </div>
+      ${mcpRows}
+    </div>
+    <div class="popover-footer">
+      <button class="btn btn-outline btn-sm" data-open-settings>管理插件</button>
+      <button class="btn btn-sm" data-close-popover>完成</button>
+    </div>`;
+  }
+
+  bindPluginPopover(wrapper) {
+    wrapper.querySelectorAll('[data-plugin-id]').forEach((btn) => {
+      btn.addEventListener('click', () => this.togglePlugin(btn.dataset.pluginId, btn));
+    });
+    const search = wrapper.querySelector('[data-plugin-search]');
+    search?.addEventListener('input', () => {
+      const q = search.value.trim().toLowerCase();
+      wrapper.querySelectorAll('[data-plugin-id]').forEach((btn) => {
+        const match = !q || (btn.dataset.searchText || '').includes(q) || btn.textContent.toLowerCase().includes(q);
+        btn.classList.toggle('hidden', !match);
+      });
+    });
+    search?.focus();
+  }
+
+  togglePlugin(id, btn) {
+    const has = this.pluginIds.includes(id);
+    if (has) this.pluginIds = this.pluginIds.filter((item) => item !== id);
+    else this.pluginIds.push(id);
+    btn.classList.toggle('active', !has);
+    btn.querySelector('.check').textContent = !has ? '✓' : '';
+    this.refreshHeader();
+    if (this.mode === 'chat' && this.conversation) {
+      this.conversation.pluginIds = [...this.pluginIds];
+      if (state.currentConversation?.id === this.conversation.id) state.currentConversation.pluginIds = [...this.pluginIds];
+      api(`/api/conversations/${this.conversation.id}`, { method: 'PATCH', body: { pluginIds: this.pluginIds } })
+        .catch((err) => toast(`保存插件选择失败：${err.message}`, { type: 'error' }));
+    } else {
+      state.draft.pluginIds = [...this.pluginIds];
+    }
+  }
+
+  destroy() {
+    this.destroyed = true;
+    this.abortController.abort();
+    for (const item of this.attachments) if (item.previewUrl) URL.revokeObjectURL(item.previewUrl);
+    this.attachments = [];
+    this.container.innerHTML = '';
+  }
+}
