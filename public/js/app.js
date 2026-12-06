@@ -754,5 +754,18 @@ function closeMobile() {
   app.classList.remove('mobile-open');
 }
 
+/* 品牌 logo 加载失败时逐级回退，最后回到内置图标 */
+document.addEventListener('error', (event) => {
+  const img = event.target;
+  if (!(img instanceof HTMLImageElement) || !img.classList.contains('brand-logo')) return;
+  const remaining = String(img.dataset.logoSources || '').split('|').filter(Boolean);
+  if (remaining.length) {
+    img.src = remaining.shift();
+    img.dataset.logoSources = remaining.join('|');
+  } else {
+    img.remove();
+  }
+}, true);
+
 /* boot */
 boot();

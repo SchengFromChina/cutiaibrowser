@@ -1,5 +1,6 @@
 import { api, streamSSE, uploadAttachment } from '../api.js';
 import { icon } from '../icons.js';
+import { brandLogo } from '../logos.js';
 import { renderMarkdown } from '../markdown.js';
 import {
   state, resetDraft, defaultProvider, providerById, enabledPluginIds, displayModel, THINKING_LEVELS, thinkingById
@@ -153,6 +154,7 @@ export async function mountChat(ctx, id) {
   let renderQueued = false;
   const procOpen = new Map();
   const stepOpen = new Set();
+  const recommendedPlugins = new Set();
 
   ctx.view.innerHTML = `
     <div class="chat-shell">
@@ -445,6 +447,17 @@ export async function mountChat(ctx, id) {
             scheduleLiveRender();
           } else if (event === 'usage') {
             live.usage = data.usage;
+          } else if (event === 'plugin_suggest') {
+            if (state.settings?.notifications?.pluginRecommend === false) return;
+            if (!data?.id || recommendedPlugins.has(data.id)) return;
+            recommendedPlugins.add(data.id);
+            const setup = data.kind === 'mcp' ? '添加并配置' : '配置';
+            toast(`${data.name} 更适合当前任务，${setup}后即可直接调用。`, {
+              title: '推荐配置插件',
+              actionLabel: '去配置',
+              duration: 9000,
+              onAction: () => ctx.navigate(`#/plugins?focus=${encodeURIComponent(data.id)}`)
+            });
           } else if (event === 'title') {
             if (data.title && conversation.title !== data.title) {
               conversation.title = data.title;
@@ -1507,6 +1520,7 @@ class Composer {
       const active = this.pluginIds.includes(item.id);
       return `<button class="popover-option plugin-picker-option ${active ? 'active' : ''}" data-plugin-id="${esc(item.id)}" data-search-text="${esc(`${item.name} ${item.description || ''} ${item.tags?.join(' ') || ''}`.toLowerCase())}">
         <span class="check">${active ? '✓' : ''}</span>
+        <span class="plugin-picker-logo">${brandLogo(item, 15)}</span>
         <span>${esc(item.name)}</span>
         <span class="option-meta">${esc(meta || '')}</span>
       </button>`;

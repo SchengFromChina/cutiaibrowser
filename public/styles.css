@@ -1263,8 +1263,22 @@ select.input {
   display: grid;
   place-items: center;
   flex-shrink: 0;
+  position: relative;
+  overflow: hidden;
 }
 .plugin-icon.large { width: 58px; height: 58px; border-radius: 16px; }
+.brand-logo-wrap { position: relative; display: grid; place-items: center; width: 100%; height: 100%; }
+.brand-fallback { display: grid; place-items: center; }
+.brand-logo { position: absolute; inset: 0; width: 100%; height: 100%; padding: 7px; object-fit: contain; background: #fff; border-radius: inherit; filter: drop-shadow(0 0 1px rgba(0, 0, 0, .55)); }
+.plugin-icon.large .brand-logo { padding: 9px; }
+.plugin-picker-logo { display: grid; place-items: center; width: 16px; height: 16px; flex-shrink: 0; }
+.plugin-picker-logo .brand-logo { padding: 1px; }
+.field-optional { font-size: 10.5px; font-weight: 400; color: var(--muted-2); border: 1px solid var(--line); border-radius: 5px; padding: 1px 4px; margin-left: 2px; }
+.plugin-config-group { display: flex; align-items: baseline; gap: 8px; margin: 4px 0 -2px; padding-top: 10px; border-top: 1px dashed var(--line); font-size: 12px; font-weight: 600; color: var(--ink-2); }
+.plugin-config-group:first-child { margin-top: 0; padding-top: 0; border-top: 0; }
+.plugin-config-group em { font-style: normal; font-weight: 400; font-size: 11.5px; color: var(--muted-2); }
+.plugin-auth-optional { margin-top: 7px; }
+.plugin-auth-optional span { border-style: dashed; color: var(--muted-2); }
 .tone-blue { background: #e9f0fd; color: #3d6fc4; }
 .tone-violet { background: #f0e9fd; color: #7a57bf; }
 .tone-green { background: #e6f3ea; color: #2f7a4f; }

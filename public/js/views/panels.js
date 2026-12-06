@@ -1,8 +1,9 @@
 import { api } from '../api.js';
 import { icon } from '../icons.js';
+import { brandLogo } from '../logos.js';
 import { state } from '../state.js';
 import {
-  esc, toast, fmtNumber, fmtDate, relativeTime, openModal, confirmDialog, promptDialog,
+  esc, toast, fmtNumber, fmtDate, relativeTime, openModal, closeModal, confirmDialog, promptDialog,
   emptyState, badge, modelSelectHtml, scheduleText, loadingLine
 } from '../ui.js';
 
@@ -482,7 +483,7 @@ export async function mountPlugins(ctx) {
       </div>
       <div class="search-wrap plugin-search">${icon('search', 15)}<input id="plugin-search" placeholder="搜索工具或技能" value="${esc(search)}" /></div>
     </div>
-    <div class="plugin-notice">${icon('info', 15)}<span>所有工具与技能默认开启。AI 会先搜索插件库，再加载技能或调用工具；需要密钥的卡片会显示「需配置」。</span></div>
+    <div class="plugin-notice">${icon('info', 15)}<span>所有工具与技能默认开启。AI 会先搜索插件库，再加载技能或调用工具；未配置或未添加的插件不会出现在搜索结果中，需要密钥的卡片会显示「需配置」。</span></div>
     <div id="plugins-panel"></div>
   </div>`;
 
@@ -526,7 +527,7 @@ export async function mountPlugins(ctx) {
     const status = statusOf(item);
     const enabled = state.plugins?.enabled?.[item.id] !== false;
     return `<article class="plugin-card ${enabled ? '' : 'plugin-card-off'}" data-plugin-card="${esc(item.id)}" tabindex="0" role="button" aria-label="${esc(item.name)}">
-      <div class="plugin-icon tone-${tone}">${icon(item.icon || 'square', 22)}</div>
+      <div class="plugin-icon tone-${tone}">${brandLogo(item, 22)}</div>
       <div class="plugin-main">
         <div class="plugin-name">${esc(item.name)}<span class="plugin-enabled-dot ${enabled ? '' : 'off'}" title="${enabled ? '已启用' : '已停用'}"></span></div>
         <div class="plugin-desc">${esc(item.description || '')}</div>
@@ -694,10 +695,13 @@ export async function mountPlugins(ctx) {
       });
     }
 
+    const requiredFields = (item.auth || []).filter((field) => !field.optional);
+    const optionalFields = (item.auth || []).filter((field) => field.optional);
     const authRows = (item.auth || []).length
       ? `<div class="plugin-config-block">
-          <div class="plugin-config-title">${icon('key', 15)}需要配置</div>
-          <div class="plugin-auth-list">${item.auth.map((field) => `<span>${esc(field.label)}</span>`).join('')}</div>
+          <div class="plugin-config-title">${icon('key', 15)}${requiredFields.length ? '需要配置' : '可选参数'}</div>
+          ${requiredFields.length ? `<div class="plugin-auth-list">${requiredFields.map((field) => `<span>${esc(field.label)}</span>`).join('')}</div>` : `<p class="plugin-hint-text">没有必填参数，可直接使用；以下为可选项。</p>`}
+          ${optionalFields.length ? `<div class="plugin-auth-list plugin-auth-optional">${optionalFields.map((field) => `<span>${esc(field.label)} · 可选</span>`).join('')}</div>` : ''}
           ${item.docsUrl ? `<a class="plugin-doc-link" href="${esc(item.docsUrl)}" target="_blank" rel="noreferrer">获取方式 ${icon('external', 13)}</a>` : ''}
         </div>`
       : '';
@@ -714,7 +718,7 @@ export async function mountPlugins(ctx) {
       title: item.name,
       wide: item.type === 'skill',
       body: `<div class="plugin-detail">
-        <div class="plugin-icon large tone-${tone}">${icon(item.icon || 'square', 26)}</div>
+        <div class="plugin-icon large tone-${tone}">${brandLogo(item, 26)}</div>
         <p class="plugin-detail-desc">${esc(item.description || '')}</p>
         <div class="plugin-detail-meta">
           ${detailMeta(item).map((label) => `<span>${esc(label)}</span>`).join('')}
@@ -732,21 +736,34 @@ export async function mountPlugins(ctx) {
 
   function openConfig(item) {
     const fields = item.auth || [];
-    if (!fields.length) { toast('这个工具不需要密钥', { type: 'default' }); return; }
+    if (!fields.length) { toast('这个工具不需要任何配置', { type: 'default' }); return; }
+    const required = fields.filter((field) => !field.optional);
+    const optional = fields.filter((field) => field.optional);
+    const gateway = required.filter((field) => field.key === 'baseUrl' || field.gateway);
+    const basic = required.filter((field) => !gateway.includes(field));
+    const configured = state.plugins?.configured?.[item.id] !== false;
+    const fieldHtml = (field) => `<label class="field field-full">
+      <span class="field-label">${esc(field.label)}${field.optional ? ' <span class="field-optional">可选</span>' : ''}</span>
+      <input class="input ${field.secret ? 'input-code' : ''}" data-auth-key="${esc(field.key)}" type="${field.secret ? 'password' : 'text'}" autocomplete="off" placeholder="${esc(field.placeholder || (configured ? '已保存，留空保持不变' : '请输入'))}" />
+      ${field.help ? `<span class="field-hint">${esc(field.help)}</span>` : ''}
+    </label>`;
+    const sectionTitle = (label, hint = '') => `<div class="plugin-config-group field-full"><span>${esc(label)}</span>${hint ? `<em>${esc(hint)}</em>` : ''}</div>`;
     openModal({
       title: `配置 ${item.name}`,
       wide: true,
       body: `<div class="form-grid">
-        ${fields.map((field) => `<label class="field field-full">
-          <span class="field-label">${esc(field.label)}</span>
-          <input class="input ${field.secret ? 'input-code' : ''}" data-auth-key="${esc(field.key)}" type="${field.secret ? 'password' : 'text'}" autocomplete="off" placeholder="${esc(field.placeholder || (state.plugins?.configured?.[item.id] ? '已保存，留空保持不变' : '请输入'))}" />
-          ${field.help ? `<span class="field-hint">${esc(field.help)}</span>` : ''}
-        </label>`).join('')}
-        <p class="plugin-hint-text field-full">密钥只保存在本机 data/plugins.json，不会上传。${item.docsUrl ? `获取方式见 <a href="${esc(item.docsUrl)}" target="_blank" rel="noreferrer">官方文档</a>。` : ''}</p>
+        ${basic.length ? sectionTitle('必填配置') : ''}
+        ${basic.map(fieldHtml).join('')}
+        ${gateway.length ? sectionTitle('网关', '仅自建或代理服务需要填写') : ''}
+        ${gateway.map(fieldHtml).join('')}
+        ${optional.length ? sectionTitle('可选参数', '不填写也能使用该工具') : ''}
+        ${optional.map(fieldHtml).join('')}
+        ${!required.length ? '<p class="plugin-hint-text field-full">这个工具没有必填参数，直接保存即可开启。</p>' : ''}
+        <p class="plugin-hint-text field-full">配置只保存在本机 data/plugins.json，不会上传。${item.docsUrl ? `获取方式见 <a href="${esc(item.docsUrl)}" target="_blank" rel="noreferrer">官方文档</a>。` : ''}</p>
       </div>`,
       actions: [
         { label: '取消', variant: 'outline' },
-        ...(state.plugins?.configured?.[item.id] !== false ? [{
+        ...(configured ? [{
           label: '清除配置',
           variant: 'outline',
           onClick: async () => {
@@ -764,12 +781,33 @@ export async function mountPlugins(ctx) {
             overlay.querySelectorAll('[data-auth-key]').forEach((input) => {
               if (input.value.trim()) values[input.dataset.authKey] = input.value.trim();
             });
-            if (!Object.keys(values).length) { toast('请至少填写一项配置', { type: 'error' }); return false; }
+            const missing = required.filter((field) => !values[field.key]);
+            if (missing.length && !configured) {
+              toast(`请填写：${missing.map((field) => field.label).join('、')}`, { type: 'error' });
+              return false;
+            }
+            if (!Object.keys(values).length) {
+              if (!required.length) {
+                const data = await api(`/api/plugins/${encodeURIComponent(item.id)}/toggle`, { method: 'PUT', body: { enabled: true } });
+                state.plugins = data.plugins;
+                state.draft.pluginIds = null;
+                renderPanel();
+                toast('该工具无需必填配置，已开启', { type: 'success' });
+                return;
+              }
+              if (configured) { toast('没有新的配置需要保存', { type: 'default' }); return false; }
+              toast('请至少填写一项必填配置', { type: 'error' });
+              return false;
+            }
             const data = await api(`/api/plugins/${encodeURIComponent(item.id)}/config`, { method: 'PUT', body: { values } });
             state.plugins = data.plugins;
+            if (data.plugins?.enabled?.[item.id] === false) {
+              const toggled = await api(`/api/plugins/${encodeURIComponent(item.id)}/toggle`, { method: 'PUT', body: { enabled: true } });
+              state.plugins = toggled.plugins;
+            }
             state.draft.pluginIds = null;
             renderPanel();
-            toast('配置已保存', { type: 'success' });
+            toast(required.length ? '配置已保存' : '可选参数已保存，工具已开启', { type: 'success' });
           }
         }
       ]
@@ -910,7 +948,17 @@ export async function mountPlugins(ctx) {
   }
 
   renderPanel();
-  return () => {};
+  const focusId = ctx.query.get('focus');
+  if (focusId) {
+    const item = (state.plugins?.catalog || []).find((entry) => entry.id === focusId);
+    if (item) {
+      tab = item.type === 'skill' ? 'skill' : 'tool';
+      document.querySelectorAll('.plugins-page [data-tab]').forEach((btn) => btn.classList.toggle('active', btn.dataset.tab === tab));
+      renderPanel();
+      openPluginDetail(item);
+    }
+  }
+  return () => closeModal();
 }
 
 /* ==========================================================================

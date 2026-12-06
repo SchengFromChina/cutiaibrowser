@@ -21,7 +21,7 @@ import {
 } from './lib/util.js';
 import {
   CATALOG, WORKBENCH_PRESETS, TOOL_SECTIONS, SKILL_SECTIONS,
-  mcpCatalogItem, authFields, isConfigured
+  mcpCatalogItem, authFields, isConfigured, logoFields
 } from './lib/plugin-catalog.js';
 import { runChat, completeText } from './lib/agent.js';
 import { generateDeck, generateResearch } from './lib/studio.js';
@@ -906,17 +906,22 @@ function pluginPayload() {
     authOptional: true
   }));
   const installedPresets = new Set(data.mcpServers.map((server) => server.presetId).filter(Boolean));
-  const builtIn = CATALOG.filter((item) => !(item.kind === 'mcp' && !item.serverId && installedPresets.has(item.id)));
+  const builtIn = CATALOG
+    .filter((item) => !(item.kind === 'mcp' && !item.serverId && installedPresets.has(item.id)))
+    .map((item) => ({ ...item, ...logoFields(item) }));
+  const customSkillItems = custom.map((skill) => ({ ...skill, ...logoFields(skill) }));
   const mcpItems = data.mcpServers.map((server) => {
-    const item = mcpCatalogItem(server);
+    const preset = CATALOG.find((entry) => entry.id === server.presetId);
+    const item = mcpCatalogItem({ ...server, name: preset?.name || server.name });
     return {
       ...item,
+      ...logoFields(preset ? { ...preset, type: 'tool' } : item),
       installed: true,
       command: server.command,
       args: server.args || []
     };
   });
-  const catalog = [...builtIn, ...custom, ...mcpItems];
+  const catalog = [...builtIn, ...customSkillItems, ...mcpItems];
   const enabled = {};
   const configured = {};
   for (const item of catalog) {
@@ -924,13 +929,9 @@ function pluginPayload() {
     enabled[item.id] = item.kind === 'mcp' && item.serverId
       ? Boolean(server && server.enabled !== false && data.enabled[item.id] !== false)
       : data.enabled[item.id] !== false;
-    if (item.kind === 'mcp') {
-      configured[item.id] = item.serverId
-        ? true
-        : authFields(item).every((field) => String(data.credentials?.[item.id]?.[field.key] ?? '').trim());
-    } else {
-      configured[item.id] = isConfigured(item, data.credentials?.[item.id] || {});
-    }
+    configured[item.id] = item.kind === 'mcp' && item.serverId
+      ? true
+      : isConfigured(item, data.credentials?.[item.id] || {});
   }
   return {
     enabled,

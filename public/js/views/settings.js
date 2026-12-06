@@ -27,6 +27,8 @@ export async function mountSettings(ctx) {
   let saving = false;
   let testBusy = false;
   let observer = null;
+  let fallbackBing = settings.search?.fallbackBing !== false;
+  const initialSearchProvider = settings.search?.provider || 'duckduckgo';
 
   ctx.view.innerHTML = `<div class="page">
     <div class="page-head">
@@ -61,13 +63,24 @@ export async function mountSettings(ctx) {
             <div class="form-grid">
               <label class="field"><span class="field-label">搜索提供方</span>
                 <select class="input" id="search-provider">
-                  <option value="duckduckgo" ${settings.search?.provider !== 'searxng' ? 'selected' : ''}>DuckDuckGo</option>
-                  <option value="searxng" ${settings.search?.provider === 'searxng' ? 'selected' : ''}>SearXNG</option>
+                  <option value="duckduckgo" ${initialSearchProvider === 'duckduckgo' ? 'selected' : ''}>DuckDuckGo</option>
+                  <option value="bing" ${initialSearchProvider === 'bing' ? 'selected' : ''}>Bing（国内推荐）</option>
+                  <option value="searxng" ${initialSearchProvider === 'searxng' ? 'selected' : ''}>SearXNG（自建）</option>
                 </select>
               </label>
+            </div>
+            <div class="form-grid mt-8" id="search-searxng-fields" style="${initialSearchProvider === 'searxng' ? '' : 'display:none'}">
               <label class="field"><span class="field-label">SearXNG URL</span><input class="input" id="search-url" value="${esc(settings.search?.searxngUrl || '')}" placeholder="http://localhost:8080" /></label>
               <label class="field"><span class="field-label">SearXNG Token</span><input class="input" id="search-key" type="password" placeholder="${settings.search?.apiKey ? '已保存' : ''}" /></label>
             </div>
+            <div class="toggle-row mt-16">
+              <div class="toggle-copy">
+                <div class="toggle-title">主搜索不可用时自动切换 Bing</div>
+                <div class="toggle-desc">DuckDuckGo 或 SearXNG 连接失败、无结果时，自动再用 Bing 检索一次。国内网络建议保持开启。</div>
+              </div>
+              <button class="switch ${fallbackBing ? 'on' : ''}" id="search-fallback-bing" role="switch" aria-checked="${fallbackBing}"></button>
+            </div>
+            <p class="mini mt-8">Bing 与 DuckDuckGo 无需额外配置；SearXNG 需填写可用地址。Node 不会自动读取系统代理，如需走代理，请设置 HTTPS_PROXY 后通过 start.bat 启动（会自动启用 --use-env-proxy）。</p>
           </div>
         </section>
 
@@ -98,6 +111,13 @@ export async function mountSettings(ctx) {
 
         <section class="settings-section" id="settings-notifications">
           <div class="settings-section-head"><div><h2>通知</h2></div></div>
+          <div class="toggle-row">
+            <div class="toggle-copy">
+              <div class="toggle-title">插件配置推荐</div>
+              <div class="toggle-desc">AI 搜索插件时，如果最匹配的插件尚未配置或尚未添加，右下角会弹窗推荐你去配置。</div>
+            </div>
+            <button class="switch ${settings.notifications?.pluginRecommend !== false ? 'on' : ''}" data-toggle="pluginRecommend" role="switch" aria-checked="${settings.notifications?.pluginRecommend !== false}"></button>
+          </div>
           <div class="toggle-row">
             <div class="toggle-copy"><div class="toggle-title">任务通知</div></div>
             <button class="switch ${settings.notifications?.enabled ? 'on' : ''}" data-toggle="enabled" role="switch" aria-checked="${Boolean(settings.notifications?.enabled)}"></button>
@@ -195,10 +215,25 @@ export async function mountSettings(ctx) {
     updateDirty();
   }
 
+  /* search settings */
+  const searchProviderSelect = document.getElementById('search-provider');
+  const searxngFields = document.getElementById('search-searxng-fields');
+  searchProviderSelect?.addEventListener('change', () => {
+    if (searxngFields) searxngFields.style.display = searchProviderSelect.value === 'searxng' ? '' : 'none';
+  });
+  const fallbackSwitch = document.getElementById('search-fallback-bing');
+  fallbackSwitch?.addEventListener('click', () => {
+    fallbackBing = !fallbackBing;
+    fallbackSwitch.classList.toggle('on', fallbackBing);
+    fallbackSwitch.setAttribute('aria-checked', String(fallbackBing));
+    dirty = true;
+    updateDirty();
+  });
+
   /* notifications toggles */
   document.querySelectorAll('[data-toggle]').forEach((btn) => btn.addEventListener('click', async () => {
     const key = btn.dataset.toggle;
-    const next = !settings.notifications[key];
+    const next = !btn.classList.contains('on');
     if (key === 'desktop' && next && 'Notification' in window && Notification.permission === 'default') {
       const permission = await Notification.requestPermission();
       document.getElementById('notification-permission').textContent = notificationPermissionText();
@@ -487,6 +522,7 @@ export async function mountSettings(ctx) {
         pythonPath: document.getElementById('python-path').value.trim() || 'python',
         search: {
           provider: document.getElementById('search-provider').value,
+          fallbackBing,
           searxngUrl: document.getElementById('search-url').value.trim(),
           apiKey: document.getElementById('search-key').value.trim() || settings.search?.apiKey || ''
         },
