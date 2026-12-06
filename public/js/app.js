@@ -162,7 +162,7 @@ function renderSidebar() {
     </div>
     <div class="sidebar-foot">
       <a class="nav-item" data-nav="settings" href="#/settings" title="设置">${icon('settings', 18)}<span class="label">设置</span></a>
-      <span class="sidebar-meta">v${esc(state.bootstrap?.version || '1.1.0')}</span>
+      <span class="sidebar-meta">${state.bootstrap?.version ? 'v' + esc(state.bootstrap.version) : ''}</span>
     </div>`;
 
   document.getElementById('sidebar-toggle')?.addEventListener('click', toggleSidebar);

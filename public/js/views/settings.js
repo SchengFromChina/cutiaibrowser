@@ -136,7 +136,7 @@ export async function mountSettings(ctx) {
         <section class="settings-section" id="settings-about">
           <div class="settings-section-head"><div><h2>关于</h2></div></div>
           <div class="settings-about">
-            <div class="about-cell"><div class="about-label">版本</div><div class="about-value">${esc(state.bootstrap?.version || '1.1.0')}</div></div>
+            <div class="about-cell"><div class="about-label">版本</div><div class="about-value">${esc(state.bootstrap?.version || '')}</div></div>
             <div class="about-cell"><div class="about-label">平台</div><div class="about-value">${esc(state.bootstrap?.platform || '')}</div></div>
             <div class="about-cell"><div class="about-label">数据</div><div class="about-value">${esc(state.bootstrap?.paths?.data || '')}</div></div>
             <div class="about-cell"><div class="about-label">工作区</div><div class="about-value">${esc(state.bootstrap?.paths?.workspaceRoot || '')}</div></div>
