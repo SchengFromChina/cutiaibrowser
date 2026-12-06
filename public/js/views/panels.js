@@ -460,69 +460,131 @@ const TONES = ['blue', 'violet', 'green', 'amber', 'rose', 'teal', 'indigo', 'or
 
 export async function mountPlugins(ctx) {
   setPageTopbar(ctx, '插件');
-  let tab = ctx.query.get('tab') === 'mcp' ? 'mcp' : 'all';
-  let filter = 'all';
+  let tab = ctx.query.get('tab') === 'skill' ? 'skill' : 'tool';
   let search = '';
+  const sections = state.plugins?.sections || { tools: [], skills: [] };
 
   ctx.view.innerHTML = `<div class="page plugins-page">
     <div class="page-head">
       <div>
         <h1 class="page-title">插件</h1>
-        <div class="page-sub">工具、技能与 MCP</div>
+        <div class="page-sub">工具与技能默认全部开启 · AI 会先搜索再调用</div>
       </div>
       <div class="page-actions">
         <button class="btn btn-ghost btn-sm" id="import-skill">${icon('fileplus', 15)}导入技能</button>
-        <button class="btn btn-outline btn-sm" id="add-mcp">${icon('plug', 15)}连接 MCP</button>
+        <button class="btn btn-outline btn-sm" id="add-custom-tool">${icon('plus', 15)}添加自定义工具</button>
       </div>
     </div>
     <div class="plugin-toolbar">
       <div class="tabs-pill" role="tablist">
-        <button class="tab-pill ${tab === 'all' ? 'active' : ''}" data-tab="all">全部</button>
-        <button class="tab-pill ${tab === 'tool' ? 'active' : ''}" data-tab="tool">工具</button>
-        <button class="tab-pill ${tab === 'skill' ? 'active' : ''}" data-tab="skill">技能</button>
-        <button class="tab-pill ${tab === 'mcp' ? 'active' : ''}" data-tab="mcp">MCP <span id="mcp-tab-count">${state.plugins.mcpServers.length}</span></button>
+        <button class="tab-pill ${tab === 'tool' ? 'active' : ''}" data-tab="tool">工具 <span id="tool-tab-count"></span></button>
+        <button class="tab-pill ${tab === 'skill' ? 'active' : ''}" data-tab="skill">技能 <span id="skill-tab-count"></span></button>
       </div>
-      <div class="search-wrap plugin-search">${icon('search', 15)}<input id="plugin-search" placeholder="搜索插件" value="${esc(search)}" /></div>
+      <div class="search-wrap plugin-search">${icon('search', 15)}<input id="plugin-search" placeholder="搜索工具或技能" value="${esc(search)}" /></div>
     </div>
+    <div class="plugin-notice">${icon('info', 15)}<span>所有工具与技能默认开启。AI 会先搜索插件库，再加载技能或调用工具；需要密钥的卡片会显示「需配置」。</span></div>
     <div id="plugins-panel"></div>
   </div>`;
 
-  document.querySelectorAll('[data-tab]').forEach((btn) => btn.addEventListener('click', () => {
+  document.querySelectorAll('.plugins-page [data-tab]').forEach((btn) => btn.addEventListener('click', () => {
     tab = btn.dataset.tab;
-    document.querySelectorAll('[data-tab]').forEach((b) => b.classList.toggle('active', b === btn));
+    document.querySelectorAll('.plugins-page [data-tab]').forEach((b) => b.classList.toggle('active', b === btn));
     renderPanel();
   }));
 
   document.getElementById('import-skill')?.addEventListener('click', openImportSkill);
-  document.getElementById('add-mcp')?.addEventListener('click', openAddMcp);
+  document.getElementById('add-custom-tool')?.addEventListener('click', openAddCustomTool);
 
   document.getElementById('plugin-search')?.addEventListener('input', (event) => {
     search = event.target.value;
     renderPanel(true);
   });
 
+  function sectionMap() {
+    const map = new Map();
+    for (const section of [...(sections.tools || []), ...(sections.skills || [])]) map.set(`${section.id}`, section);
+    return map;
+  }
+
+  function sectionLabel(item) {
+    const found = [...(sections.tools || []), ...(sections.skills || [])].find((section) => section.id === item.section);
+    return found?.name || item.category || '';
+  }
+
+  function statusOf(item) {
+    const enabled = state.plugins?.enabled?.[item.id] !== false;
+    if (!enabled) return { label: '已停用', cls: 'off' };
+    if (item.kind === 'mcp' && !item.serverId) return { label: '待添加', cls: 'needs-config' };
+    if (state.plugins?.configured?.[item.id] === false) return { label: '需配置', cls: 'needs-config' };
+    if (item.kind === 'mcp' && item.serverId) return { label: '已连接', cls: 'ready' };
+    if (item.kind === 'core') return { label: '核心', cls: 'core' };
+    return { label: '可用', cls: 'ready' };
+  }
+
+  function pluginCard(item, index) {
+    const tone = TONES[index % TONES.length];
+    const status = statusOf(item);
+    const enabled = state.plugins?.enabled?.[item.id] !== false;
+    return `<article class="plugin-card ${enabled ? '' : 'plugin-card-off'}" data-plugin-card="${esc(item.id)}" tabindex="0" role="button" aria-label="${esc(item.name)}">
+      <div class="plugin-icon tone-${tone}">${icon(item.icon || 'square', 22)}</div>
+      <div class="plugin-main">
+        <div class="plugin-name">${esc(item.name)}<span class="plugin-enabled-dot ${enabled ? '' : 'off'}" title="${enabled ? '已启用' : '已停用'}"></span></div>
+        <div class="plugin-desc">${esc(item.description || '')}</div>
+        <div class="plugin-card-meta">
+          <span class="plugin-status ${status.cls}">${status.label}</span>
+          <span class="plugin-section-label">${esc(sectionLabel(item))}</span>
+          ${(item.tags || []).slice(0, 1).map((tag) => `<span class="plugin-tag">${esc(tag)}</span>`).join('')}
+        </div>
+      </div>
+      <button class="plugin-more" data-plugin-more="${esc(item.id)}" aria-label="更多">${icon('more', 16)}</button>
+    </article>`;
+  }
+
   function renderPanel(keepSearchFocus = false) {
     const panel = document.getElementById('plugins-panel');
-    const mcpCount = document.getElementById('mcp-tab-count');
-    if (mcpCount) mcpCount.textContent = String(state.plugins.mcpServers.length);
-    if (tab === 'mcp') {
-      panel.innerHTML = renderMcpPanel();
-      bindMcpPanel();
-      return;
-    }
-    const catalog = state.plugins.catalog || [];
-    const typeFilter = tab === 'all' || tab === 'mcp' ? 'all' : tab;
-    const filtered = catalog.filter((item) => {
-      if (typeFilter !== 'all' && item.type !== typeFilter) return false;
-      if (search) {
-        const haystack = `${item.name} ${item.description} ${item.category} ${(item.tags || []).join(' ')}`.toLowerCase();
-        if (!haystack.includes(search.toLowerCase())) return false;
-      }
-      return true;
+    const catalog = state.plugins?.catalog || [];
+    const type = tab === 'skill' ? 'skill' : 'tool';
+    const all = catalog.filter((item) => item.type === type);
+    const needle = String(search || '').trim().toLowerCase();
+    const filtered = all.filter((item) => {
+      if (!needle) return true;
+      const haystack = `${item.name} ${item.description || ''} ${sectionLabel(item)} ${(item.tags || []).join(' ')} ${item.source || ''} ${item.kind || ''}`.toLowerCase();
+      return haystack.includes(needle);
     });
-    panel.innerHTML = filtered.length
-      ? `<div class="plugin-grid" id="plugin-grid">${filtered.map(pluginCard).join('')}</div>`
-      : emptyState({ iconName: 'search', title: '没有匹配的插件', text: '' });
+    const defs = type === 'tool' ? (sections.tools || []) : (sections.skills || []);
+    const groups = defs.map((section) => ({
+      section,
+      items: filtered.filter((item) => item.section === section.id)
+    })).filter((group) => group.items.length);
+    const uncategorized = filtered.filter((item) => !defs.some((section) => section.id === item.section));
+    if (uncategorized.length) groups.push({ section: { id: 'other', name: '其他', description: '', icon: 'grid' }, items: uncategorized });
+
+    const toolCount = catalog.filter((item) => item.type === 'tool').length;
+    const skillCount = catalog.filter((item) => item.type === 'skill').length;
+    const toolTabCount = document.getElementById('tool-tab-count');
+    const skillTabCount = document.getElementById('skill-tab-count');
+    if (toolTabCount) toolTabCount.textContent = String(toolCount);
+    if (skillTabCount) skillTabCount.textContent = String(skillCount);
+
+    if (!groups.length) {
+      panel.innerHTML = emptyState({
+        iconName: 'search',
+        title: filtered.length ? '没有匹配的插件' : '这个板块还没有内容',
+        text: needle ? '换一个关键词，或清空搜索。' : ''
+      });
+    } else {
+      panel.innerHTML = groups.map(({ section, items }) => `<section class="plugin-section" data-section="${esc(section.id)}">
+        <div class="plugin-section-head">
+          <div class="plugin-section-title-wrap">
+            <span class="plugin-section-icon">${icon(section.icon || 'grid', 16)}</span>
+            <h2 class="plugin-section-title">${esc(section.name)}</h2>
+            <span class="plugin-section-count">${items.length}</span>
+          </div>
+          ${section.description ? `<p class="plugin-section-desc">${esc(section.description)}</p>` : ''}
+        </div>
+        <div class="plugin-grid">${items.map((item, index) => pluginCard(item, index)).join('')}</div>
+      </section>`).join('');
+    }
 
     panel.querySelectorAll('[data-plugin-card]').forEach((card) => {
       const open = () => {
@@ -541,66 +603,236 @@ export async function mountPlugins(ctx) {
     }
   }
 
-  function pluginCard(item) {
-    const index = Math.max(0, (state.plugins.catalog || []).findIndex((entry) => entry.id === item.id));
-    const tone = TONES[index % TONES.length];
-    const enabled = Boolean(state.plugins.enabled[item.id]);
-    return `<article class="plugin-card" data-plugin-card="${esc(item.id)}" tabindex="0" role="button" aria-label="${esc(item.name)}">
-      <div class="plugin-icon tone-${tone}">${icon(item.icon || 'square', 22)}</div>
-      <div class="plugin-main">
-        <div class="plugin-name">${esc(item.name)}${enabled ? '<span class="plugin-enabled-dot" title="已启用"></span>' : ''}</div>
-        <div class="plugin-desc">${esc(item.description || '')}</div>
-      </div>
-      <button class="plugin-more" data-plugin-more="${esc(item.id)}" aria-label="更多">${icon('more', 16)}</button>
-    </article>`;
+  function detailMeta(item) {
+    return [
+      sectionLabel(item),
+      item.type === 'tool' ? '工具' : '技能',
+      item.source || '',
+      item.stars ? `${fmtNumber(item.stars)} stars` : ''
+    ].filter(Boolean);
   }
 
   function openPluginDetail(item) {
-    const enabled = Boolean(state.plugins.enabled[item.id]);
+    const enabled = state.plugins?.enabled?.[item.id] !== false;
+    const status = statusOf(item);
     const index = Math.max(0, (state.plugins.catalog || []).findIndex((entry) => entry.id === item.id));
     const tone = TONES[index % TONES.length];
-    const kindLabel = item.type === 'tool' ? '工具' : '技能';
-    const categoryLabel = item.category && item.category !== kindLabel ? item.category : '';
+    const actions = [{ label: '关闭', variant: 'outline' }];
+
+    if (item.kind === 'mcp' && item.serverId) {
+      actions.push({
+        label: '测试连接',
+        variant: 'outline',
+        onClick: async () => {
+          const data = await api(`/api/plugins/mcp/${encodeURIComponent(item.serverId)}/test`, { method: 'POST', body: {} });
+          if (data.ok) {
+            toast(`连接成功 · ${data.tools.length} 个工具`, { type: 'success' });
+            const fresh = await api('/api/plugins');
+            state.plugins = fresh;
+            renderPanel();
+          } else {
+            toast(data.error || '连接失败', { type: 'error' });
+          }
+          return false;
+        }
+      });
+      actions.push({
+        label: '删除',
+        variant: 'outline',
+        onClick: async () => {
+          const ok = await confirmDialog({ title: `删除「${item.name}」`, message: '只删除这个外部工具服务，不影响已有对话。', confirmLabel: '删除', danger: true });
+          if (!ok) return false;
+          const data = await api(`/api/plugins/mcp/${encodeURIComponent(item.serverId)}`, { method: 'DELETE' });
+          state.plugins = data.plugins;
+          state.draft.pluginIds = null;
+          renderPanel();
+          toast('已删除', { type: 'success' });
+          return false;
+        }
+      });
+    } else if (item.kind === 'mcp') {
+      actions.push({
+        label: (item.auth || []).length ? '添加并配置' : '添加',
+        variant: 'primary',
+        onClick: () => { openMcpPreset(item); return false; }
+      });
+    } else if ((item.auth || []).length) {
+      actions.push({
+        label: state.plugins?.configured?.[item.id] === false ? '配置密钥' : '重新配置',
+        variant: state.plugins?.configured?.[item.id] === false ? 'primary' : 'outline',
+        onClick: () => { openConfig(item); return false; }
+      });
+    }
+
+    actions.push({
+      label: enabled ? '停用' : '启用',
+      variant: 'outline',
+      onClick: async () => {
+        const data = await api(`/api/plugins/${encodeURIComponent(item.id)}/toggle`, { method: 'PUT', body: { enabled: !enabled } });
+        state.plugins = data.plugins;
+        state.draft.pluginIds = null;
+        renderPanel();
+        toast(enabled ? '已停用' : '已启用', { type: 'success' });
+        return false;
+      }
+    });
+
+    if (item.type === 'skill' && item.source === '自定义') {
+      actions.push({
+        label: '删除技能',
+        variant: 'outline',
+        onClick: async () => {
+          const ok = await confirmDialog({ title: `删除「${item.name}」`, message: '将同时从所有对话的能力列表中移除。', confirmLabel: '删除', danger: true });
+          if (!ok) return false;
+          const data = await api(`/api/plugins/skills/${encodeURIComponent(item.id)}`, { method: 'DELETE' });
+          state.plugins = data.plugins;
+          state.draft.pluginIds = null;
+          renderPanel();
+          toast('技能已删除', { type: 'success' });
+          return false;
+        }
+      });
+    }
+
+    const authRows = (item.auth || []).length
+      ? `<div class="plugin-config-block">
+          <div class="plugin-config-title">${icon('key', 15)}需要配置</div>
+          <div class="plugin-auth-list">${item.auth.map((field) => `<span>${esc(field.label)}</span>`).join('')}</div>
+          ${item.docsUrl ? `<a class="plugin-doc-link" href="${esc(item.docsUrl)}" target="_blank" rel="noreferrer">获取方式 ${icon('external', 13)}</a>` : ''}
+        </div>`
+      : '';
+
+    const mcpBlock = item.kind === 'mcp'
+      ? `<pre class="mcp-cmd-block">${esc(item.command || '')} ${esc((item.args || []).join(' '))}</pre>`
+      : '';
+
+    const skillBlock = item.type === 'skill' && item.prompt
+      ? `<details class="plugin-prompt"><summary>查看技能方法</summary><pre>${esc(item.prompt)}</pre></details>`
+      : '';
+
     openModal({
       title: item.name,
+      wide: item.type === 'skill',
       body: `<div class="plugin-detail">
         <div class="plugin-icon large tone-${tone}">${icon(item.icon || 'square', 26)}</div>
         <p class="plugin-detail-desc">${esc(item.description || '')}</p>
         <div class="plugin-detail-meta">
-          <span>${kindLabel}</span>
-          ${categoryLabel ? `<span>${esc(categoryLabel)}</span>` : ''}
-          ${(item.tags || []).slice(0, 3).map((tag) => `<span>${esc(tag)}</span>`).join('')}
+          ${detailMeta(item).map((label) => `<span>${esc(label)}</span>`).join('')}
+          <span class="plugin-status ${status.cls}">${status.label}</span>
         </div>
+        ${item.repo ? `<a class="plugin-doc-link" href="${esc(item.repo)}" target="_blank" rel="noreferrer">查看 GitHub 来源 ${icon('external', 13)}</a>` : ''}
+        ${item.kind === 'core' ? '<p class="plugin-hint-text">这是核心工具，已直接提供给 AI，可直接调用，不需要搜索。</p>' : ''}
+        ${authRows}
+        ${mcpBlock}
+        ${skillBlock}
+      </div>`,
+      actions
+    });
+  }
+
+  function openConfig(item) {
+    const fields = item.auth || [];
+    if (!fields.length) { toast('这个工具不需要密钥', { type: 'default' }); return; }
+    openModal({
+      title: `配置 ${item.name}`,
+      wide: true,
+      body: `<div class="form-grid">
+        ${fields.map((field) => `<label class="field field-full">
+          <span class="field-label">${esc(field.label)}</span>
+          <input class="input ${field.secret ? 'input-code' : ''}" data-auth-key="${esc(field.key)}" type="${field.secret ? 'password' : 'text'}" autocomplete="off" placeholder="${esc(field.placeholder || (state.plugins?.configured?.[item.id] ? '已保存，留空保持不变' : '请输入'))}" />
+          ${field.help ? `<span class="field-hint">${esc(field.help)}</span>` : ''}
+        </label>`).join('')}
+        <p class="plugin-hint-text field-full">密钥只保存在本机 data/plugins.json，不会上传。${item.docsUrl ? `获取方式见 <a href="${esc(item.docsUrl)}" target="_blank" rel="noreferrer">官方文档</a>。` : ''}</p>
       </div>`,
       actions: [
-        { label: '关闭', variant: 'outline' },
-        {
-          label: enabled ? '停用' : '启用',
-          variant: enabled ? 'outline' : 'primary',
+        { label: '取消', variant: 'outline' },
+        ...(state.plugins?.configured?.[item.id] !== false ? [{
+          label: '清除配置',
+          variant: 'outline',
           onClick: async () => {
-            try {
-              const data = await api(`/api/plugins/${encodeURIComponent(item.id)}/toggle`, { method: 'PUT', body: { enabled: !enabled } });
-              state.plugins = data.plugins;
-              state.draft.pluginIds = null;
-              renderPanel();
-              toast(enabled ? '已停用' : '已启用', { type: 'success' });
-            } catch (err) {
-              toast(err.message, { type: 'error' });
-              return false;
-            }
+            const data = await api(`/api/plugins/${encodeURIComponent(item.id)}/config`, { method: 'DELETE' });
+            state.plugins = data.plugins;
+            renderPanel();
+            toast('配置已清除', { type: 'success' });
+          }
+        }] : []),
+        {
+          label: '保存',
+          variant: 'primary',
+          onClick: async (overlay) => {
+            const values = {};
+            overlay.querySelectorAll('[data-auth-key]').forEach((input) => {
+              if (input.value.trim()) values[input.dataset.authKey] = input.value.trim();
+            });
+            if (!Object.keys(values).length) { toast('请至少填写一项配置', { type: 'error' }); return false; }
+            const data = await api(`/api/plugins/${encodeURIComponent(item.id)}/config`, { method: 'PUT', body: { values } });
+            state.plugins = data.plugins;
+            state.draft.pluginIds = null;
+            renderPanel();
+            toast('配置已保存', { type: 'success' });
           }
         }
       ]
     });
   }
 
+  function openMcpPreset(item) {
+    const fields = item.auth || [];
+    if (!fields.length) {
+      installMcpPreset(item, {});
+      return;
+    }
+    openModal({
+      title: `添加 ${item.name}`,
+      wide: true,
+      body: `<div class="form-grid">
+        <p class="plugin-hint-text field-full">这是一个外部工具服务。填写配置后会在本机启动对应命令，启动前请确认来源可信。</p>
+        ${fields.map((field) => `<label class="field ${field.secret ? '' : 'field-full'}">
+          <span class="field-label">${esc(field.label)}</span>
+          <input class="input input-code" data-auth-key="${esc(field.key)}" type="${field.secret ? 'password' : 'text'}" autocomplete="off" placeholder="${esc(field.placeholder || '')}" />
+          ${field.help ? `<span class="field-hint">${esc(field.help)}</span>` : ''}
+        </label>`).join('')}
+        <pre class="mcp-cmd-block field-full">${esc(item.mcp?.command || '')} ${esc((item.mcp?.args || []).join(' '))}</pre>
+      </div>`,
+      actions: [
+        { label: '取消', variant: 'outline' },
+        {
+          label: '添加',
+          variant: 'primary',
+          onClick: async (overlay) => {
+            const values = {};
+            overlay.querySelectorAll('[data-auth-key]').forEach((input) => {
+              if (input.value.trim()) values[input.dataset.authKey] = input.value.trim();
+            });
+            await installMcpPreset(item, values, true);
+          }
+        }
+      ]
+    });
+  }
+
+  async function installMcpPreset(item, values, keepOpen = false) {
+    try {
+      const data = await api('/api/plugins/mcp/install', { method: 'POST', body: { presetId: item.id, values } });
+      state.plugins = data.plugins;
+      state.draft.pluginIds = null;
+      renderPanel();
+      toast(`${item.name} 已添加`, { type: 'success' });
+      return true;
+    } catch (err) {
+      toast(err.message, { type: 'error' });
+      return keepOpen ? false : undefined;
+    }
+  }
+
   function openImportSkill() {
+    const skillSections = sections.skills || [];
     openModal({
       title: '导入技能',
       wide: true,
       body: `<div class="form-grid">
         <label class="field"><span class="field-label">名称</span><input class="input" id="skill-name" placeholder="技能名称" /></label>
-        <label class="field"><span class="field-label">分类</span><input class="input" id="skill-category" placeholder="研究 / 写作 / 设计" /></label>
+        <label class="field"><span class="field-label">板块</span><select class="input select" id="skill-section">${skillSections.map((section) => `<option value="${esc(section.id)}">${esc(section.name)}</option>`).join('')}</select></label>
         <label class="field field-full"><span class="field-label">描述</span><input class="input" id="skill-desc" placeholder="一句话说明" /></label>
         <label class="field field-full"><span class="field-label">提示词</span><textarea class="input" id="skill-prompt" rows="7" placeholder="步骤、约束与输出结构"></textarea></label>
       </div>`,
@@ -611,15 +843,15 @@ export async function mountPlugins(ctx) {
           variant: 'primary',
           onClick: async (overlay) => {
             const name = overlay.querySelector('#skill-name').value.trim();
-            const category = overlay.querySelector('#skill-category').value.trim() || '自定义';
+            const section = overlay.querySelector('#skill-section').value;
             const description = overlay.querySelector('#skill-desc').value.trim();
             const promptText = overlay.querySelector('#skill-prompt').value.trim();
             if (!name || !promptText) { toast('名称与提示词不能为空', { type: 'error' }); return false; }
-            const data = await api('/api/plugins/skills', { method: 'POST', body: { name, category, description, prompt: promptText } });
+            const data = await api('/api/plugins/skills', { method: 'POST', body: { name, section, description, prompt: promptText } });
             state.plugins = data.plugins;
             state.draft.pluginIds = null;
-            tab = 'all';
-            document.querySelectorAll('[data-tab]').forEach((b) => b.classList.toggle('active', b.dataset.tab === 'all'));
+            tab = 'skill';
+            document.querySelectorAll('.plugins-page [data-tab]').forEach((b) => b.classList.toggle('active', b.dataset.tab === 'skill'));
             renderPanel();
             toast('技能已导入', { type: 'success' });
           }
@@ -628,144 +860,50 @@ export async function mountPlugins(ctx) {
     });
   }
 
-  function renderMcpPanel() {
-    const servers = state.plugins.mcpServers || [];
-    const status = state.plugins.mcpStatus || [];
-    if (!servers.length) {
-      return `<div class="mcp-empty">${emptyState({
-        iconName: 'plug',
-        title: '还没有 MCP 服务器',
-        text: '',
-        action: '<button class="btn btn-outline" data-empty-mcp>连接第一个 MCP</button>'
-      })}</div>`;
-    }
-    return `<div class="plugin-grid mcp-grid">${servers.map((server, index) => {
-      const st = status.find((s) => s.id === server.id);
-      const tone = TONES[(index + 2) % TONES.length];
-      return `<article class="plugin-card mcp-card-soft" data-mcp-card="${esc(server.id)}">
-        <div class="plugin-icon tone-${tone}">${icon('plug', 22)}</div>
-        <div class="plugin-main">
-          <div class="plugin-name">${esc(server.name)}<span class="plugin-enabled-dot ${server.enabled ? '' : 'off'}"></span></div>
-          <div class="plugin-desc">${esc(server.command)} ${esc((server.args || []).join(' '))}</div>
-          ${st?.tools?.length ? `<div class="mcp-inline">已连接 · ${st.tools.length} 个工具</div>` : ''}
-          ${st?.error ? `<div class="mcp-inline error">${esc(st.error)}</div>` : ''}
-        </div>
-        <button class="plugin-more" data-mcp-test="${esc(server.id)}" aria-label="测试">${icon('refresh', 15)}</button>
-      </article>`;
-    }).join('')}</div>
-    <div class="mcp-actions">
-      <button class="btn btn-outline btn-sm" id="mcp-add-more">${icon('plus', 14)}添加服务器</button>
-      <span class="mini">MCP 以本机进程运行，只添加可信命令。</span>
-    </div>`;
-  }
-
-  function bindMcpPanel() {
-    document.querySelector('[data-empty-mcp]')?.addEventListener('click', openAddMcp);
-    document.getElementById('mcp-add-more')?.addEventListener('click', openAddMcp);
-    document.querySelectorAll('[data-mcp-card]').forEach((card) => {
-      card.addEventListener('click', () => {
-        const server = state.plugins.mcpServers.find((s) => s.id === card.dataset.mcpCard);
-        if (server) openMcpDetail(server);
-      });
-    });
-    document.querySelectorAll('[data-mcp-test]').forEach((btn) => btn.addEventListener('click', async (event) => {
-      event.stopPropagation();
-      const id = btn.dataset.mcpTest;
-      const server = state.plugins.mcpServers.find((s) => s.id === id);
-      if (!server) return;
-      btn.disabled = true;
-      try {
-        const data = await api(`/api/plugins/mcp/${id}/test`, { method: 'POST', body: {} });
-        if (data.ok) {
-          toast(`连接成功 · ${data.tools.length} 个工具`, { type: 'success' });
-          const fresh = await api('/api/plugins');
-          state.plugins = fresh;
-          renderPanel();
-        } else {
-          toast(data.error || '连接失败', { type: 'error' });
-        }
-      } catch (err) {
-        toast(err.message, { type: 'error' });
-      } finally {
-        btn.disabled = false;
-      }
-    }));
-  }
-
-  function openMcpDetail(server) {
-    const status = (state.plugins.mcpStatus || []).find((s) => s.id === server.id);
+  function openAddCustomTool() {
+    const toolSections = sections.tools || [];
     openModal({
-      title: server.name,
-      body: `<div class="plugin-detail">
-        <div class="plugin-detail-meta"><span>MCP</span><span>${server.enabled ? '已启用' : '已停用'}</span></div>
-        <pre class="mcp-cmd-block">${esc(server.command)} ${esc((server.args || []).join(' '))}</pre>
-        ${status?.tools?.length ? `<div class="mcp-inline">${status.tools.map((t) => esc(t.name)).join(' · ')}</div>` : ''}
-        ${status?.error ? `<div class="mcp-inline error">${esc(status.error)}</div>` : ''}
-      </div>`,
-      actions: [
-        { label: '关闭', variant: 'outline' },
-        {
-          label: server.enabled ? '停用' : '启用',
-          variant: 'outline',
-          onClick: async () => {
-            try {
-              const data = await api(`/api/plugins/mcp/${server.id}`, { method: 'PATCH', body: { enabled: !server.enabled } });
-              state.plugins = data.plugins;
-              renderPanel();
-            } catch (err) { toast(err.message, { type: 'error' }); return false; }
-          }
-        },
-        {
-          label: '删除',
-          variant: 'outline',
-          onClick: async () => {
-            try {
-              const data = await api(`/api/plugins/mcp/${server.id}`, { method: 'DELETE' });
-              state.plugins = data.plugins;
-              renderPanel();
-              toast('已删除', { type: 'success' });
-            } catch (err) { toast(err.message, { type: 'error' }); return false; }
-          }
-        }
-      ]
-    });
-  }
-
-  function openAddMcp() {
-    openModal({
-      title: '连接 MCP',
+      title: '添加自定义工具',
       wide: true,
       body: `<div class="form-grid">
-        <label class="field"><span class="field-label">名称</span><input class="input" id="mcp-name" placeholder="文件系统 / 数据库" /></label>
-        <label class="field"><span class="field-label">命令</span><input class="input input-code" id="mcp-command" placeholder="npx" /></label>
-        <label class="field field-full"><span class="field-label">参数</span><input class="input input-code" id="mcp-args" placeholder="-y @modelcontextprotocol/server-filesystem D:\\docs" /></label>
+        <p class="plugin-hint-text field-full">兼容 MCP 协议的本地命令会作为工具接入；添加前请确认命令来源可信。它和内置工具一样由 AI 搜索后调用。</p>
+        <label class="field"><span class="field-label">名称</span><input class="input" id="mcp-name" placeholder="文件系统 / 数据库 / 自定义服务" /></label>
+        <label class="field"><span class="field-label">板块</span><select class="input select" id="mcp-section">${toolSections.map((section) => `<option value="${esc(section.id)}">${esc(section.name)}</option>`).join('')}</select></label>
+        <label class="field"><span class="field-label">启动命令</span><input class="input input-code" id="mcp-command" placeholder="npx" /></label>
+        <label class="field"><span class="field-label">参数</span><input class="input input-code" id="mcp-args" placeholder="-y @modelcontextprotocol/server-filesystem D:\\docs" /></label>
         <label class="field field-full"><span class="field-label">环境变量</span><textarea class="input input-code" id="mcp-env" rows="3" placeholder="KEY=VALUE"></textarea></label>
         <label class="field field-full"><span class="field-label">工作目录</span><input class="input input-code" id="mcp-cwd" placeholder="可选" /></label>
       </div>`,
       actions: [
         { label: '取消', variant: 'outline' },
-        { label: '保存', variant: 'primary', onClick: async (overlay) => {
-          const name = overlay.querySelector('#mcp-name').value.trim();
-          const command = overlay.querySelector('#mcp-command').value.trim();
-          const args = overlay.querySelector('#mcp-args').value.trim();
-          const envText = overlay.querySelector('#mcp-env').value.trim();
-          const cwd = overlay.querySelector('#mcp-cwd').value.trim();
-          if (!command) { toast('命令不能为空', { type: 'error' }); return false; }
-          const env = {};
-          for (const line of envText.split('\n')) {
-            const idx = line.indexOf('=');
-            if (idx > 0) env[line.slice(0, idx).trim()] = line.slice(idx + 1).trim();
+        {
+          label: '保存',
+          variant: 'primary',
+          onClick: async (overlay) => {
+            const name = overlay.querySelector('#mcp-name').value.trim();
+            const section = overlay.querySelector('#mcp-section').value;
+            const command = overlay.querySelector('#mcp-command').value.trim();
+            const args = overlay.querySelector('#mcp-args').value.trim();
+            const envText = overlay.querySelector('#mcp-env').value.trim();
+            const cwd = overlay.querySelector('#mcp-cwd').value.trim();
+            if (!command) { toast('命令不能为空', { type: 'error' }); return false; }
+            const env = {};
+            for (const line of envText.split('\n')) {
+              const idx = line.indexOf('=');
+              if (idx > 0) env[line.slice(0, idx).trim()] = line.slice(idx + 1).trim();
+            }
+            const data = await api('/api/plugins/mcp', {
+              method: 'POST',
+              body: { name: name || command, command, args, env, cwd, section }
+            });
+            state.plugins = data.plugins;
+            state.draft.pluginIds = null;
+            tab = 'tool';
+            document.querySelectorAll('.plugins-page [data-tab]').forEach((b) => b.classList.toggle('active', b.dataset.tab === 'tool'));
+            renderPanel();
+            toast('自定义工具已添加', { type: 'success' });
           }
-          const data = await api('/api/plugins/mcp', {
-            method: 'POST',
-            body: { name: name || command, command, args, env, cwd }
-          });
-          state.plugins = data.plugins;
-          tab = 'mcp';
-          document.querySelectorAll('[data-tab]').forEach((b) => b.classList.toggle('active', b.dataset.tab === 'mcp'));
-          renderPanel();
-          toast('MCP 已添加', { type: 'success' });
-        } }
+        }
       ],
       onMount: (overlay) => overlay.querySelector('#mcp-name')?.focus()
     });
@@ -881,16 +1019,21 @@ export async function mountWorkbench(ctx) {
   }
 
   function openNewBench() {
-    const tools = state.plugins.catalog.filter((item) => item.type === 'tool');
-    const skills = state.plugins.catalog.filter((item) => item.type === 'skill');
-    const mcp = state.plugins.mcpServers || [];
     const selected = new Set(['web-search', 'files']);
+    const toolSections = state.plugins?.sections?.tools || [];
+    const skillSections = state.plugins?.sections?.skills || [];
+    const catalog = state.plugins?.catalog || [];
+    const sectionPicker = (section, type) => {
+      const items = catalog.filter((item) => item.type === type && item.section === section.id);
+      if (!items.length) return '';
+      return `<div class="picker-section-label">${esc(section.name)}</div>
+        ${items.map((item) => `<label class="picker-item"><input type="checkbox" value="${esc(item.id)}" ${selected.has(item.id) ? 'checked' : ''} /><span>${esc(item.name)}</span></label>`).join('')}`;
+    };
     const picker = `<div class="plugin-picker" id="bench-picker">
-      <div class="picker-section-label">工具</div>
-      ${tools.map((item) => `<label class="picker-item"><input type="checkbox" value="${esc(item.id)}" ${selected.has(item.id) ? 'checked' : ''} /><span>${esc(item.name)}</span></label>`).join('')}
-      <div class="picker-section-label">技能</div>
-      ${skills.map((item) => `<label class="picker-item"><input type="checkbox" value="${esc(item.id)}" /><span>${esc(item.name)}</span></label>`).join('')}
-      ${mcp.length ? `<div class="picker-section-label">MCP</div>${mcp.map((server) => `<label class="picker-item"><input type="checkbox" value="mcp:${esc(server.id)}" /><span>${esc(server.name)}</span></label>`).join('')}` : ''}
+      <div class="picker-section-label picker-section-title">工具</div>
+      ${toolSections.map((section) => sectionPicker(section, 'tool')).join('')}
+      <div class="picker-section-label picker-section-title">技能</div>
+      ${skillSections.map((section) => sectionPicker(section, 'skill')).join('')}
     </div>`;
 
     openModal({

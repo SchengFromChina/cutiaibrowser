@@ -28,7 +28,7 @@ export const state = {
 export function enabledPluginIds() {
   if (!state.plugins?.enabled) return ['web-search', 'web-reader', 'files', 'code-interpreter'];
   const ids = Object.entries(state.plugins.enabled)
-    .filter(([, value]) => value)
+    .filter(([, value]) => value !== false)
     .map(([id]) => id);
   for (const base of ['web-search', 'web-reader', 'files', 'code-interpreter']) {
     if (!ids.includes(base) && state.plugins.enabled[base] !== false) ids.push(base);

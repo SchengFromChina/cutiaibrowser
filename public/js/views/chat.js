@@ -1501,38 +1501,34 @@ class Composer {
 
   pluginPopoverHtml() {
     const catalog = state.plugins?.catalog || [];
-    const tools = catalog.filter((item) => item.type === 'tool');
-    const skills = catalog.filter((item) => item.type === 'skill');
-    const mcpServers = state.plugins?.mcpServers || [];
-    const option = (item, id = item.id, name = item.name, meta = item.source) => {
-      const active = this.pluginIds.includes(id);
-      return `<button class="popover-option plugin-picker-option ${active ? 'active' : ''}" data-plugin-id="${esc(id)}" data-search-text="${esc(`${name} ${item.description || ''}`.toLowerCase())}">
+    const toolSections = state.plugins?.sections?.tools || [];
+    const skillSections = state.plugins?.sections?.skills || [];
+    const option = (item, meta = item.source) => {
+      const active = this.pluginIds.includes(item.id);
+      return `<button class="popover-option plugin-picker-option ${active ? 'active' : ''}" data-plugin-id="${esc(item.id)}" data-search-text="${esc(`${item.name} ${item.description || ''} ${item.tags?.join(' ') || ''}`.toLowerCase())}">
         <span class="check">${active ? '✓' : ''}</span>
-        <span>${esc(name)}</span>
+        <span>${esc(item.name)}</span>
         <span class="option-meta">${esc(meta || '')}</span>
       </button>`;
     };
-    const mcpRows = mcpServers.length ? `<div class="popover-section">
-      <div class="popover-group-label">MCP 服务器</div>
-      ${mcpServers.map((server) => option({ description: server.command }, `mcp:${server.id}`, server.name, 'MCP')).join('')}
-    </div>` : '';
+    const groups = (type, defs) => defs.map((section) => {
+      const items = catalog.filter((item) => item.type === type && item.section === section.id);
+      if (!items.length) return '';
+      return `<div class="popover-section">
+        <div class="popover-group-label">${esc(section.name)}</div>
+        ${items.map((item) => option(item)).join('')}
+      </div>`;
+    }).join('');
     return `<div class="popover-head">
-      <span class="popover-title">插件与技能</span>
+      <span class="popover-title">工具与技能</span>
       <button class="icon-btn small" data-close-popover aria-label="关闭">${icon('x', 14)}</button>
     </div>
     <div class="popover-head" style="border-bottom:1px solid var(--line-soft);padding:8px 12px;position:static">
-      <input class="input input-sm" data-plugin-search placeholder="搜索" style="border-width:1px" />
+      <input class="input input-sm" data-plugin-search placeholder="搜索工具或技能" style="border-width:1px" />
     </div>
     <div data-plugin-rows>
-      <div class="popover-section">
-        <div class="popover-group-label">工具</div>
-        ${tools.map((item) => option(item)).join('')}
-      </div>
-      <div class="popover-section">
-        <div class="popover-group-label">技能</div>
-        ${skills.map((item) => option(item)).join('')}
-      </div>
-      ${mcpRows}
+      ${groups('tool', toolSections)}
+      ${groups('skill', skillSections)}
     </div>
     <div class="popover-footer">
       <button class="btn btn-outline btn-sm" data-open-settings>管理插件</button>

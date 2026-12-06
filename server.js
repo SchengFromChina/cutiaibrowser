@@ -9,7 +9,8 @@ import {
   publicSettings, updateSettings, getSettings, createConversation, listConversations, getConversation,
   saveConversation, updateConversation, deleteConversation, appendMessage,
   getCutiAI, saveCutiAI, addMemory, removeMemory,
-  getPluginsData, savePluginsData, togglePlugin, getWorkbench, saveWorkbench,
+  getPluginsData, savePluginsData, togglePlugin, setPluginCredentials, clearPluginCredentials,
+  getWorkbench, saveWorkbench,
   getTasks, createTask, updateTask, deleteTask, taskRunNow,
   getNotifications, markNotificationsRead, removeNotification, addNotification, setLastDigest,
   usageSummary, getDecks, addDeck, deleteDeck, getResearchList, deleteResearch,
@@ -18,7 +19,10 @@ import {
 import {
   mimeType, readJsonBody, sendJson, SSE, uid, safeName, now, dayKey, resolveWithin, truncate
 } from './lib/util.js';
-import { CATALOG, SKILLS, TOOL_PLUGINS, WORKBENCH_PRESETS } from './lib/skills.js';
+import {
+  CATALOG, WORKBENCH_PRESETS, TOOL_SECTIONS, SKILL_SECTIONS,
+  mcpCatalogItem, authFields, isConfigured
+} from './lib/plugin-catalog.js';
 import { runChat, completeText } from './lib/agent.js';
 import { generateDeck, generateResearch } from './lib/studio.js';
 import { generateImages } from './lib/image.js';
@@ -391,19 +395,91 @@ async function handleApi(req, res, url) {
     return;
   }
 
+  const configMatch = pathname.match(/^\/api\/plugins\/([^/]+)\/config$/);
+  if (configMatch && (method === 'PUT' || method === 'PATCH')) {
+    const id = decodeURIComponent(configMatch[1]);
+    const body = await readJsonBody(req);
+    const item = [...CATALOG, ...getPluginsData().customSkills].find((entry) => entry.id === id);
+    if (!item) throw httpError(404, '插件不存在');
+    const allowed = new Set(authFields(item).map((field) => field.key));
+    const values = {};
+    for (const [key, value] of Object.entries(body.values || body || {})) {
+      if (!allowed.has(key)) continue;
+      const text = String(value ?? '').trim();
+      if (text) values[key] = truncate(text, 4000);
+    }
+    if (!Object.keys(values).length) throw httpError(400, '没有可保存的配置项');
+    setPluginCredentials(id, values);
+    sendJson(res, 200, { plugins: pluginPayload() });
+    return;
+  }
+  if (configMatch && method === 'DELETE') {
+    const id = decodeURIComponent(configMatch[1]);
+    clearPluginCredentials(id);
+    sendJson(res, 200, { plugins: pluginPayload() });
+    return;
+  }
+
+  if (pathname === '/api/plugins/mcp/install' && method === 'POST') {
+    const body = await readJsonBody(req);
+    const preset = CATALOG.find((item) => item.id === body.presetId && item.kind === 'mcp' && !item.serverId);
+    if (!preset) throw httpError(404, '工具服务预设不存在');
+    const values = body.values && typeof body.values === 'object' ? body.values : {};
+    const missing = preset.authOptional ? [] : authFields(preset).filter((field) => !String(values[field.key] ?? '').trim());
+    if (missing.length) throw httpError(400, `请填写：${missing.map((field) => field.label).join('、')}`);
+    const data = getPluginsData();
+    const args = (preset.mcp?.args || []).map((arg) => String(arg).replace(/\{(\w+)\}/g, (_, key) => String(values[key] ?? '')));
+    const env = {};
+    for (const [envKey, fieldKey] of Object.entries(preset.mcp?.env || {})) {
+      if (values[fieldKey]) env[envKey] = String(values[fieldKey]).trim();
+    }
+    let server = data.mcpServers.find((entry) => entry.presetId === preset.id);
+    if (server) {
+      server.name = preset.name;
+      server.command = preset.mcp?.command || server.command;
+      server.args = args;
+      server.env = env;
+      server.section = preset.section;
+      server.enabled = true;
+    } else {
+      server = {
+        id: `mcp-${Date.now().toString(36)}`,
+        presetId: preset.id,
+        name: preset.name,
+        description: preset.description,
+        command: preset.mcp?.command || '',
+        args,
+        env,
+        cwd: '',
+        section: preset.section,
+        enabled: true,
+        createdAt: now()
+      };
+      data.mcpServers.push(server);
+    }
+    data.enabled[`mcp:${server.id}`] = true;
+    savePluginsData(data);
+    sendJson(res, 201, { server, plugins: pluginPayload() });
+    return;
+  }
+
   if (pathname === '/api/plugins/skills' && method === 'POST') {
     const body = await readJsonBody(req);
     if (!body.name || !body.prompt) throw httpError(400, '技能名称与提示词不能为空');
     const data = getPluginsData();
+    const section = SKILL_SECTIONS.some((entry) => entry.id === body.section) ? body.section : 'office';
     const skill = {
       id: `custom-${Date.now().toString(36)}`,
       type: 'skill',
+      section,
       name: String(body.name).trim(),
       description: String(body.description || '').trim(),
-      category: String(body.category || '自定义').trim(),
+      category: String(body.category || SKILL_SECTIONS.find((entry) => entry.id === section)?.name || '自定义').trim(),
       icon: body.icon || 'spark',
       kimi: false,
       source: '自定义',
+      auth: [],
+      authOptional: true,
       tags: Array.isArray(body.tags) ? body.tags.map(String).slice(0, 5) : [],
       prompt: String(body.prompt),
       createdAt: now()
@@ -432,11 +508,14 @@ async function handleApi(req, res, url) {
     const data = getPluginsData();
     const server = {
       id: `mcp-${Date.now().toString(36)}`,
+      presetId: body.presetId ? String(body.presetId) : '',
       name: String(body.name || body.command).trim(),
+      description: String(body.description || '').trim(),
       command: String(body.command).trim(),
       args: Array.isArray(body.args) ? body.args.map(String) : (typeof body.args === 'string' ? splitArgs(body.args) : []),
       env: body.env && typeof body.env === 'object' ? body.env : {},
       cwd: body.cwd ? String(body.cwd) : '',
+      section: TOOL_SECTIONS.some((entry) => entry.id === body.section) ? body.section : 'other',
       enabled: body.enabled !== false,
       createdAt: now()
     };
@@ -454,7 +533,7 @@ async function handleApi(req, res, url) {
     const data = getPluginsData();
     const server = data.mcpServers.find((s) => s.id === id);
     if (!server) throw httpError(404, 'MCP 服务器不存在');
-    for (const key of ['name', 'command', 'args', 'env', 'cwd', 'enabled']) {
+    for (const key of ['name', 'description', 'command', 'args', 'env', 'cwd', 'enabled', 'section']) {
       if (body[key] !== undefined) server[key] = body[key];
     }
     if (server.enabled) data.enabled[`mcp:${id}`] = true;
@@ -818,15 +897,51 @@ function httpError(status, message) {
 
 function pluginPayload() {
   const data = getPluginsData();
-  const custom = data.customSkills.map((s) => ({ ...s, type: 'skill' }));
+  const custom = data.customSkills.map((skill) => ({
+    ...skill,
+    type: 'skill',
+    section: skill.section || 'office',
+    category: skill.category || '自定义',
+    auth: [],
+    authOptional: true
+  }));
+  const installedPresets = new Set(data.mcpServers.map((server) => server.presetId).filter(Boolean));
+  const builtIn = CATALOG.filter((item) => !(item.kind === 'mcp' && !item.serverId && installedPresets.has(item.id)));
+  const mcpItems = data.mcpServers.map((server) => {
+    const item = mcpCatalogItem(server);
+    return {
+      ...item,
+      installed: true,
+      command: server.command,
+      args: server.args || []
+    };
+  });
+  const catalog = [...builtIn, ...custom, ...mcpItems];
+  const enabled = {};
+  const configured = {};
+  for (const item of catalog) {
+    const server = item.serverId ? data.mcpServers.find((entry) => entry.id === item.serverId) : null;
+    enabled[item.id] = item.kind === 'mcp' && item.serverId
+      ? Boolean(server && server.enabled !== false && data.enabled[item.id] !== false)
+      : data.enabled[item.id] !== false;
+    if (item.kind === 'mcp') {
+      configured[item.id] = item.serverId
+        ? true
+        : authFields(item).every((field) => String(data.credentials?.[item.id]?.[field.key] ?? '').trim());
+    } else {
+      configured[item.id] = isConfigured(item, data.credentials?.[item.id] || {});
+    }
+  }
   return {
-    enabled: data.enabled,
+    enabled,
+    configured,
     customSkills: data.customSkills,
     mcpServers: data.mcpServers,
-    catalog: [...CATALOG, ...custom],
-    tools: TOOL_PLUGINS,
-    skills: [...SKILLS, ...custom],
+    catalog,
+    tools: catalog.filter((item) => item.type === 'tool'),
+    skills: catalog.filter((item) => item.type === 'skill'),
     presets: WORKBENCH_PRESETS,
+    sections: { tools: TOOL_SECTIONS, skills: SKILL_SECTIONS },
     mcpStatus: getMcpStatus(data.mcpServers)
   };
 }

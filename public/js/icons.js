@@ -87,7 +87,10 @@ const paths = {
   zap: '<path d="M13 2L4 14h7l-1 8 9-12h-7z"/>',
   shelf: '<path d="M4 4h4v16H4zM10 4h4v16h-4zM16 5l3-1 4 15-3 1z"/>',
   'file-text': '<path d="M6 2h8l4 4v16H6z"/><path d="M14 2v5h4M9 11h6M9 15h6M9 19h4"/>',
-  wand: '<path d="M15 4l1 3 3 1-3 1-1 3-1-3-3-1 3-1zM4 20L14 10M5 5l1 2 2 1-2 1-1 2-1-2-2-1 2-1z"/>'
+  wand: '<path d="M15 4l1 3 3 1-3 1-1 3-1-3-3-1 3-1zM4 20L14 10M5 5l1 2 2 1-2 1-1 2-1-2-2-1 2-1z"/>',
+  key: '<circle cx="8" cy="15" r="4"/><path d="M11 12l9-9M17 3l3 3M14 6l3 3"/>',
+  rss: '<path d="M4 11a9 9 0 0 1 9 9M4 4a16 16 0 0 1 16 16M5 20h.01" stroke-width="2.5"/>',
+  users: '<circle cx="9" cy="8" r="3"/><path d="M3 21v-2a6 6 0 0 1 12 0v2M16 3.5a3 3 0 0 1 0 5.8M17 15a5 5 0 0 1 4 5"/>'
 };
 
 export function icon(name, size = 18, className = '') {

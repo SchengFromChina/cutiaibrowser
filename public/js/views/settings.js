@@ -121,7 +121,7 @@ export async function mountSettings(ctx) {
           <div class="settings-section-head"><div><h2>上下文</h2></div></div>
           <div class="form-grid">
             <label class="field"><span class="field-label">历史消息数</span><input class="input" id="context-history" type="number" min="6" max="100" value="${Number(settings.context?.maxHistory || 40)}" /></label>
-            <label class="field"><span class="field-label">最大工具轮数</span><input class="input" id="context-tools" type="number" min="1" max="20" value="${Number(settings.context?.maxToolRounds || 12)}" /></label>
+            <label class="field"><span class="field-label">最大工具轮数</span><input class="input" id="context-tools" type="number" min="4" max="120" value="${Number(settings.context?.maxToolRounds || 60)}" /></label>
             <label class="field"><span class="field-label">Temperature</span><input class="input" id="context-temp" type="number" min="0" max="2" step="0.1" value="${Number(settings.context?.temperature ?? 0.7)}" /></label>
             <div class="field field-full"><span class="field-label">思考难度</span>
               <div class="segmented" id="context-thinking">
@@ -496,7 +496,7 @@ export async function mountSettings(ctx) {
         },
         context: {
           maxHistory: clamp(Number(document.getElementById('context-history').value) || 40, 6, 100),
-          maxToolRounds: clamp(Number(document.getElementById('context-tools').value) || 12, 1, 20),
+          maxToolRounds: clamp(Number(document.getElementById('context-tools').value) || 60, 4, 120),
           temperature: clamp(Number(document.getElementById('context-temp').value), 0, 2),
           thinking: settings.context?.thinking || 'standard'
         },
