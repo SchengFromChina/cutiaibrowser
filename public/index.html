@@ -4,11 +4,27 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <meta name="description" content="Cuti — 本地 AI 工作台。" />
-  <meta name="color-scheme" content="light" />
+  <meta name="color-scheme" content="light dark" />
+  <meta name="theme-color" content="#f7f7f4" id="theme-color" />
   <title>Cuti — 本地 AI 工作台</title>
-  <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+  <link rel="icon" href="/brand/cuti-icon.svg?v=2" type="image/svg+xml" sizes="any" />
+  <link rel="icon" href="/favicon.ico?v=2" sizes="16x16 32x32 48x48" />
+  <link rel="apple-touch-icon" href="/brand/cuti-icon-180.png?v=2" />
   <link rel="stylesheet" href="/styles.css" />
   <link rel="stylesheet" href="/vendor/highlight/github.min.css" />
+  <script>
+    /* 在样式表生效前套用已保存的外观，避免首屏闪白 */
+    try {
+      var pref = localStorage.getItem('cuti-theme') || 'light';
+      var dark = pref === 'dark' || (pref !== 'light' && matchMedia('(prefers-color-scheme: dark)').matches);
+      var root = document.documentElement;
+      root.dataset.theme = dark ? 'dark' : 'light';
+      root.dataset.themePref = pref;
+      root.style.colorScheme = dark ? 'dark' : 'light';
+      var meta = document.querySelector('meta[name="theme-color"]');
+      if (meta) meta.setAttribute('content', dark ? '#111311' : '#f7f7f4');
+    } catch (err) { /* storage disabled */ }
+  </script>
 </head>
 <body>
   <a class="skip-link" href="#main-view">跳到主要内容</a>

@@ -5,6 +5,7 @@ import {
   esc, toast, fmtDate, openModal, closeModal, confirmDialog, hero, badge, modelSelectHtml
 } from '../ui.js';
 import { PROVIDER_PRESETS, PRESET_CATEGORIES } from '../provider-presets.js';
+import { applyTheme, normalizeTheme, THEME_LABELS } from '../theme.js';
 
 export async function mountSettings(ctx) {
   ctx.setTopbar({
@@ -18,6 +19,7 @@ export async function mountSettings(ctx) {
   let testBusy = false;
   let observer = null;
   let fallbackBing = settings.search?.fallbackBing !== false;
+  let themePref = normalizeTheme(settings.ui?.theme);
   const initialSearchProvider = settings.search?.provider || 'auto';
 
   ctx.view.innerHTML = `<div class="page">
@@ -100,6 +102,17 @@ export async function mountSettings(ctx) {
 
         <section class="settings-section" id="settings-interface">
           <div class="settings-section-head"><div><h2>界面</h2></div></div>
+          <div class="toggle-row">
+            <div class="toggle-copy">
+              <div class="toggle-title">外观</div>
+              <div class="toggle-desc">浅色适合白天；夜间降低亮度，适合暗光环境；跟随系统会随操作系统自动切换。</div>
+            </div>
+            <div class="segmented" id="ui-theme" role="group" aria-label="外观">
+              ${['light', 'dark', 'system'].map((key) => `
+                <button type="button" data-theme-pref="${key}" class="${themePref === key ? 'active' : ''}" aria-pressed="${themePref === key}">${THEME_LABELS[key]}</button>
+              `).join('')}
+            </div>
+          </div>
           <div class="toggle-row">
             <div class="toggle-copy">
               <div class="toggle-title">「工作」分组可折叠</div>
@@ -265,6 +278,38 @@ export async function mountSettings(ctx) {
     dirty = true;
     updateDirty();
   });
+
+  document.querySelectorAll('#ui-theme [data-theme-pref]').forEach((btn) => btn.addEventListener('click', async () => {
+    const nextTheme = normalizeTheme(btn.dataset.themePref);
+    if (nextTheme === themePref) return;
+    const previousTheme = themePref;
+    themePref = nextTheme;
+    settings.ui = settings.ui || {};
+    settings.ui.theme = themePref;
+    state.settings.ui = { ...(state.settings.ui || {}), theme: themePref };
+    document.querySelectorAll('#ui-theme [data-theme-pref]').forEach((item) => {
+      const active = item === btn;
+      item.classList.toggle('active', active);
+      item.setAttribute('aria-pressed', String(active));
+    });
+    applyTheme(themePref, { persist: true });
+    try {
+      const data = await api('/api/settings', { method: 'PUT', body: { ui: { theme: themePref } } });
+      settings.ui = { ...settings.ui, ...(data.settings.ui || {}) };
+      state.settings.ui = { ...(state.settings.ui || {}), ...(data.settings.ui || {}) };
+    } catch (err) {
+      themePref = previousTheme;
+      settings.ui.theme = previousTheme;
+      state.settings.ui = { ...(state.settings.ui || {}), theme: previousTheme };
+      document.querySelectorAll('#ui-theme [data-theme-pref]').forEach((item) => {
+        const active = item.dataset.themePref === previousTheme;
+        item.classList.toggle('active', active);
+        item.setAttribute('aria-pressed', String(active));
+      });
+      applyTheme(previousTheme, { persist: true });
+      toast(`外观保存失败：${err.message}`, { type: 'error' });
+    }
+  }));
 
   document.getElementById('request-notification')?.addEventListener('click', async () => {
     if (!('Notification' in window)) { toast('当前浏览器不支持桌面通知', { type: 'error' }); return; }
@@ -585,7 +630,8 @@ export async function mountSettings(ctx) {
         },
         notifications: settings.notifications,
         ui: {
-          workGroupCollapsible: Boolean(settings.ui?.workGroupCollapsible)
+          workGroupCollapsible: Boolean(settings.ui?.workGroupCollapsible),
+          theme: normalizeTheme(themePref)
         },
         context: {
           maxHistory: clamp(Number(document.getElementById('context-history').value) || 40, 6, 100),
@@ -600,6 +646,8 @@ export async function mountSettings(ctx) {
       const data = await api('/api/settings', { method: 'PUT', body: payload });
       state.settings = data.settings;
       settings = { ...settings, ...data.settings };
+      themePref = normalizeTheme(data.settings.ui?.theme);
+      applyTheme(themePref, { persist: true });
       state.draft.providerId = data.settings.activeProviderId;
       state.draft.model = data.settings.activeModel;
       state.draft.thinking = data.settings.context?.thinking || 'standard';

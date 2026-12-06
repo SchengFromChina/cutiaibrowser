@@ -1,5 +1,7 @@
 import { api } from './api.js';
+import { cutiWordmark } from './brand.js';
 import { icon } from './icons.js';
+import { applyTheme } from './theme.js';
 import {
   state, resetDraft, defaultProvider, enabledPluginIds
 } from './state.js';
@@ -62,6 +64,7 @@ async function boot() {
     state.unread = data.notifications.unread || 0;
     state.ready = true;
     resetDraft();
+    applyTheme(state.settings?.ui?.theme, { persist: true });
     if (state.settings.ui?.sidebarCollapsed) app.classList.add('sidebar-collapsed');
     renderSidebar();
     bindGlobalEvents();
@@ -80,12 +83,16 @@ async function boot() {
   }
 }
 
+function brandMark() {
+  return `<span class="brand-mark"><img src="/brand/cuti-icon.svg" alt="" width="30" height="30" /></span>`;
+}
+
 function loadingSidebar() {
-  return `<div class="sidebar-head"><span class="brand-mark">C</span><span class="brand-name">Cuti</span></div><div class="sidebar-new"><div class="btn-new">${icon('plus', 18)}<span>新建对话</span></div></div>`;
+  return `<div class="sidebar-head">${brandMark()}<span class="brand-name">${cutiWordmark({ label: 'Cuti' })}</span></div><div class="sidebar-new"><div class="btn-new">${icon('plus', 18)}<span>新建对话</span></div></div>`;
 }
 
 function simpleSidebar() {
-  return `<div class="sidebar-head"><a class="brand" href="#/"><span class="brand-mark">C</span><span class="brand-name">Cuti</span></a></div>
+  return `<div class="sidebar-head"><a class="brand" href="#/">${brandMark()}<span class="brand-name">${cutiWordmark({ label: 'Cuti' })}</span></a></div>
   <div class="sidebar-new"><a class="btn-new" href="#/">${icon('plus', 18)}<span class="label">新建对话</span></a></div>`;
 }
 
@@ -121,8 +128,8 @@ function renderSidebar() {
   sidebarEl.innerHTML = `
     <div class="sidebar-head">
       <a class="brand" href="#/" title="Cuti 首页">
-        <span class="brand-mark">C</span>
-        <span class="brand-name">Cuti</span>
+        ${brandMark()}
+        <span class="brand-name">${cutiWordmark({ label: 'Cuti' })}</span>
       </a>
       <button class="icon-btn sidebar-toggle" id="sidebar-toggle" title="${collapsed ? '展开侧栏' : '收起侧栏'}" aria-label="${collapsed ? '展开侧栏' : '收起侧栏'}" aria-expanded="${!collapsed}">${icon(collapsed ? 'expand' : 'collapse', 16)}</button>
     </div>

@@ -1,4 +1,5 @@
 import { api, uploadAttachment } from '../api.js';
+import { cutiWordmark } from '../brand.js';
 import { icon } from '../icons.js';
 import { brandLogo } from '../logos.js';
 import { renderMarkdown } from '../markdown.js';
@@ -34,7 +35,7 @@ export async function mountHome(ctx, mode = null) {
       <div class="home-head">
         ${mode
           ? `<div class="mode-title-chip">${icon(mode.icon || 'sparkles', 17)}<span>${esc(mode.label)}</span></div>`
-          : `<div class="home-mark">Cuti</div>`}
+          : `<div class="home-mark">${cutiWordmark({ orbit: true, animated: true, className: 'home-wordmark', label: 'Cuti' })}</div>`}
         <h1 class="home-title">${esc(title)}</h1>
       </div>
       <div class="home-composer" id="home-composer"></div>
@@ -770,7 +771,7 @@ export async function mountChat(ctx, id) {
 
 function chatWelcome() {
   return `<div class="chat-welcome">
-    <div class="chat-welcome-logo">Cuti</div>
+    <div class="chat-welcome-logo">${cutiWordmark({ className: 'welcome-wordmark', label: 'Cuti' })}</div>
     <div class="chat-welcome-text">今天想做什么？</div>
     ${suggestionsHtml()}
   </div>`;

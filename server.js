@@ -89,7 +89,10 @@ function serveStatic(req, res, url) {
   try {
     const stat = fs.statSync(filePath);
     const ext = path.extname(filePath);
-    const noCache = ['.html', '.css', '.js', '.mjs', '.json'].includes(ext);
+    const noCache = ['.html', '.css', '.js', '.mjs', '.json'].includes(ext)
+      || pathname.startsWith('/brand/')
+      || pathname === '/favicon.ico'
+      || pathname === '/favicon.svg';
     res.writeHead(200, {
       'content-type': mimeType(filePath),
       'content-length': stat.size,
