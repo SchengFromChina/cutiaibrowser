@@ -151,6 +151,8 @@ export async function mountChat(ctx, id) {
   let drawerOpen = false;
   let drawerEls = null;
   let renderQueued = false;
+  const procOpen = new Map();
+  const stepOpen = new Set();
 
   ctx.view.innerHTML = `
     <div class="chat-shell">
@@ -222,27 +224,56 @@ export async function mountChat(ctx, id) {
       });
       return;
     }
-    inner.innerHTML = messages.map((msg) => renderMessage(msg)).join('');
+    inner.innerHTML = messages.map((msg, index) => renderMessage(msg, false, {
+      procOpen,
+      stepOpen,
+      key: msg.id,
+      defaultOpen: index === messages.length - 1
+    })).join('');
     if (live) {
       const wrapper = document.createElement('div');
-      wrapper.innerHTML = renderMessage(live, true);
+      wrapper.innerHTML = renderMessage(live, true, { procOpen, stepOpen, key: 'live' });
       liveEl = wrapper.firstElementChild;
       inner.appendChild(liveEl);
     }
-    bindCopyButtons();
+    bindMessageActions();
     requestAnimationFrame(() => scrollToBottom(false));
   }
 
-  function bindCopyButtons() {
+  function bindMessageActions() {
     inner.querySelectorAll('[data-copy-msg]').forEach((btn) => {
       if (btn.dataset.bound) return;
       btn.dataset.bound = '1';
       btn.addEventListener('click', async () => {
         const msgId = btn.dataset.copyMsg;
         const msg = msgId === 'live' ? live : conversation.messages.find((m) => m.id === msgId);
-        if (!msg?.content) return;
-        const ok = await copyText(msg.content);
+        if (!msg) return;
+        const text = msg.role === 'assistant' ? (msg.answer || msg.content) : msg.content;
+        if (!text) return;
+        const ok = await copyText(text);
         toast(ok ? '已复制回复' : '复制失败', { type: ok ? 'success' : 'error' });
+      });
+    });
+    inner.querySelectorAll('[data-open-file]').forEach((btn) => {
+      if (btn.dataset.bound) return;
+      btn.dataset.bound = '1';
+      btn.addEventListener('click', () => previewFile(btn.dataset.openFile));
+    });
+    inner.querySelectorAll('[data-proc]').forEach((details) => {
+      if (details.dataset.bound) return;
+      details.dataset.bound = '1';
+      details.addEventListener('toggle', () => {
+        if (details.dataset.procKey) procOpen.set(details.dataset.procKey, details.open);
+      });
+    });
+    inner.querySelectorAll('[data-step-detail]').forEach((details) => {
+      if (details.dataset.bound) return;
+      details.dataset.bound = '1';
+      details.addEventListener('toggle', () => {
+        const id = details.dataset.stepDetail;
+        if (!id) return;
+        if (details.open) stepOpen.add(id);
+        else stepOpen.delete(id);
       });
     });
   }
@@ -251,17 +282,17 @@ export async function mountChat(ctx, id) {
     if (!live || destroyed) return;
     if (!liveEl) {
       const wrapper = document.createElement('div');
-      wrapper.innerHTML = renderMessage(live, true);
+      wrapper.innerHTML = renderMessage(live, true, { procOpen, stepOpen, key: 'live' });
       liveEl = wrapper.firstElementChild;
       inner.appendChild(liveEl);
     } else {
       const wrapper = document.createElement('div');
-      wrapper.innerHTML = renderMessage(live, true);
+      wrapper.innerHTML = renderMessage(live, true, { procOpen, stepOpen, key: 'live' });
       const next = wrapper.firstElementChild;
       liveEl.replaceWith(next);
       liveEl = next;
     }
-    bindCopyButtons();
+    bindMessageActions();
     if (stickToBottom) scrollToBottom(true);
   }
 
@@ -319,9 +350,13 @@ export async function mountChat(ctx, id) {
       id: 'live',
       role: 'assistant',
       content: '',
+      answer: '',
       reasoning: '',
+      rounds: [],
       toolCalls: [],
+      files: [],
       warnings: [],
+      processTitle: taskTitle(message),
       ts: new Date().toISOString(),
       model: conversation.model,
       providerId: conversation.providerId,
@@ -337,6 +372,19 @@ export async function mountChat(ctx, id) {
     stickToBottom = true;
     requestAnimationFrame(() => scrollToBottom(true));
     runStream(message, attachments);  }
+
+  function liveRound(index) {
+    const numeric = Number(index);
+    const target = Number.isFinite(numeric)
+      ? numeric
+      : (live.rounds.length ? live.rounds[live.rounds.length - 1].index : 1);
+    let round = live.rounds.find((item) => item.index === target);
+    if (!round) {
+      round = { index: target, text: '', reasoning: '', toolIds: [] };
+      live.rounds.push(round);
+    }
+    return round;
+  }
 
   async function runStream(message, attachments) {
     controller = new AbortController();
@@ -356,20 +404,28 @@ export async function mountChat(ctx, id) {
         onEvent: (event, data) => {
           if (destroyed) return;
           if (event === 'delta') {
+            const round = liveRound(data.round);
+            round.text += data.text || '';
             live.content += data.text || '';
             scheduleLiveRender();
           } else if (event === 'reasoning') {
+            const round = liveRound(data.round);
+            round.reasoning += data.text || '';
             live.reasoning += data.text || '';
             scheduleLiveRender();
           } else if (event === 'tool') {
-            live.toolCalls.push({
+            const round = liveRound(data.round);
+            const tool = {
               id: data.id || uid('tool-'),
               name: data.name,
+              label: data.label || '',
               args: data.args || {},
               rawArgs: data.rawArgs || '',
               status: 'running',
               ts: new Date().toISOString()
-            });
+            };
+            live.toolCalls.push(tool);
+            if (!round.toolIds.includes(tool.id)) round.toolIds.push(tool.id);
             scheduleLiveRender();
           } else if (event === 'tool_result') {
             const tool = live.toolCalls.find((t) => t.id === data.id);
@@ -378,6 +434,15 @@ export async function mountChat(ctx, id) {
               tool.result = data.result || '';
               tool.duration = data.duration;
             }
+            scheduleLiveRender();
+          } else if (event === 'file') {
+            live.files = live.files || [];
+            if (data.path) {
+              const existing = live.files.find((file) => file.path === data.path);
+              if (existing) Object.assign(existing, data);
+              else live.files.push(data);
+            }
+            if (drawerOpen) loadFiles();
             scheduleLiveRender();
           } else if (event === 'warning') {
             live.warnings = live.warnings || [];
@@ -413,6 +478,7 @@ export async function mountChat(ctx, id) {
     if (destroyed) return;
 
     if (donePayload?.message) {
+      if (procOpen.has('live')) procOpen.set(donePayload.message.id, procOpen.get('live'));
       conversation.messages.push(donePayload.message);
       conversation.title = donePayload.conversation?.title || conversation.title;
       conversation.updatedAt = donePayload.conversation?.updatedAt || new Date().toISOString();
@@ -506,7 +572,7 @@ export async function mountChat(ctx, id) {
           label: '复制全部',
           variant: 'outline',
           onClick: async () => {
-            const md = conversation.messages.map((m) => `## ${m.role === 'user' ? '你' : 'Cuti'}\n\n${m.content || ''}`).join('\n\n---\n\n');
+            const md = conversation.messages.map((m) => `## ${m.role === 'user' ? '你' : 'Cuti'}\n\n${m.role === 'assistant' ? (m.answer || m.content || '') : (m.content || '')}`).join('\n\n---\n\n');
             const ok = await copyText(md);
             toast(ok ? '完整对话已复制为 Markdown' : '复制失败', { type: ok ? 'success' : 'error' });
           }
@@ -516,7 +582,7 @@ export async function mountChat(ctx, id) {
           variant: 'outline',
           onClick: () => {
             const md = [`# ${conversation.title || 'Cuti 对话'}`, '', `工作区：${conversation.workspaceDir || ''}`, '']
-              .concat(conversation.messages.map((m) => `## ${m.role === 'user' ? '你' : 'Cuti'}\n\n${m.content || ''}\n`))
+              .concat(conversation.messages.map((m) => `## ${m.role === 'user' ? '你' : 'Cuti'}\n\n${m.role === 'assistant' ? (m.answer || m.content || '') : (m.content || '')}\n`))
               .join('\n');
             downloadText(`${conversation.title || 'cuti-chat'}.md`, md);
           }
@@ -640,6 +706,10 @@ export async function mountChat(ctx, id) {
       });
       return;
     }
+    if (!/\.(md|txt|csv|json|js|mjs|ts|tsx|jsx|py|html|css|xml|yaml|yml|log|sql|sh|bat|ps1)$/i.test(filePath)) {
+      window.open(url, '_blank', 'noopener');
+      return;
+    }
     try {
       const data = await api(`/api/workspaces/${conversation.id}/file?path=${encodeURIComponent(filePath)}`);
       openModal({
@@ -709,7 +779,7 @@ function sleep(ms) {
    Message rendering
    ========================================================================== */
 
-function renderMessage(msg, isLive = false) {
+function renderMessage(msg, isLive = false, ui = {}) {
   if (msg.role === 'user') {
     const convId = state.currentConversation?.id;
     const attachments = Array.isArray(msg.attachments) ? msg.attachments : [];
@@ -728,6 +798,7 @@ function renderMessage(msg, isLive = false) {
   const usage = msg.usage?.totalTokens ? ` · ${fmtNumber(msg.usage.totalTokens)} tokens` : '';
   const meta = [msg.model || state.currentConversation?.model, timeOnly(msg.ts), isLive ? '生成中' : usage]
     .filter(Boolean).join(' · ');
+  const hasAnswer = Boolean(resolveAnswerText(msg));
   return `<div class="msg msg-assistant" data-message="${esc(msg.id)}">
     <div class="msg-avatar" aria-hidden="true">C</div>
     <div class="msg-body">
@@ -735,65 +806,213 @@ function renderMessage(msg, isLive = false) {
         <span class="msg-author">Cuti</span>
         <span class="msg-meta">${esc(meta)}</span>
       </div>
-      ${renderAssistantBody(msg, isLive)}
+      ${renderAssistantBody(msg, isLive, ui)}
       <div class="msg-actions">
-        ${msg.content ? `<button class="icon-btn small" data-copy-msg="${esc(msg.id)}" title="复制回复" aria-label="复制回复">${icon('copy', 14)}</button>` : ''}
+        ${hasAnswer ? `<button class="icon-btn small" data-copy-msg="${esc(msg.id)}" title="复制回复" aria-label="复制回复">${icon('copy', 14)}</button>` : ''}
       </div>
     </div>
   </div>`;
 }
 
-function renderAssistantBody(msg, isLive) {
-  const tools = Array.isArray(msg.toolCalls) ? msg.toolCalls : [];
+function renderAssistantBody(msg, isLive, ui = {}) {
   const warnings = Array.isArray(msg.warnings) ? msg.warnings : [];
-  let html = '';
-  if (msg.reasoning) {
-    html += `<details class="reasoning" ${isLive && !msg.content ? 'open' : ''}>
-      <summary>思考过程</summary>
-      <div class="reasoning-body">${esc(msg.reasoning)}</div>
-    </details>`;
-  }
-  html += tools.map(renderToolCard).join('');
+  let html = renderProcess(msg, isLive, ui);
   html += warnings.map((warning) => `<div class="chat-warning">${esc(warning)}</div>`).join('');
-  if (msg.content) {
-    html += renderMarkdown(msg.content);
+  const answer = resolveAnswerText(msg);
+  if (answer) {
+    html += renderMarkdown(answer);
     if (isLive) html += '<span class="stream-caret" aria-label="生成中"></span>';
   } else if (isLive) {
     html += `<div class="stream-placeholder">正在处理<span class="stream-caret" aria-label="生成中"></span></div>`;
   }
+  html += renderSentFiles(msg);
   if (msg.error) {
     html += `<div class="msg-error"><div class="err-label">Error</div>${esc(msg.error)}</div>`;
   }
   return html;
 }
 
-function renderToolCard(tool) {
-  const status = tool.status || 'done';
-  const statusText = status === 'running'
-    ? '运行中'
-    : status === 'error'
-      ? '失败'
-      : tool.duration
-        ? `${Math.max(1, Math.round(tool.duration))} ms`
-        : '完成';
+function resolveAnswerText(msg) {
+  const rounds = Array.isArray(msg.rounds) ? msg.rounds : [];
+  if (rounds.length) {
+    const sorted = [...rounds].sort((a, b) => (Number(a.index) || 0) - (Number(b.index) || 0));
+    const last = sorted[sorted.length - 1];
+    if (last && !(Array.isArray(last.toolIds) ? last.toolIds.length : 0) && last.text) return last.text;
+    return msg.answer || '';
+  }
+  if (msg.answer !== undefined && msg.answer !== null) return msg.answer;
+  return msg.content || '';
+}
+
+function taskTitle(text) {
+  const first = String(text || '').split('\n').map((line) => line.trim()).find(Boolean) || '';
+  const plain = first.replace(/^#+\s*/, '').replace(/\*\*/g, '');
+  return plain.length > 46 ? `${plain.slice(0, 46)}…` : (plain || '执行过程');
+}
+
+function normalizeProcessRounds(msg) {
+  const rounds = (Array.isArray(msg.rounds) ? msg.rounds : [])
+    .filter((round) => round && typeof round === 'object')
+    .map((round, index) => ({
+      index: Number(round.index) || index + 1,
+      text: String(round.text || ''),
+      reasoning: String(round.reasoning || ''),
+      toolIds: Array.isArray(round.toolIds) ? [...round.toolIds] : []
+    }))
+    .sort((a, b) => a.index - b.index);
+  if (rounds.length) return rounds;
+  const tools = Array.isArray(msg.toolCalls) ? msg.toolCalls : [];
+  if (!tools.length && !msg.reasoning) return [];
+  return [{
+    index: 1,
+    text: '',
+    reasoning: String(msg.reasoning || ''),
+    toolIds: tools.map((tool) => tool.id).filter(Boolean)
+  }];
+}
+
+const TOOL_ICONS = {
+  read_file: 'file-text',
+  list_files: 'folder',
+  write_file: 'fileplus',
+  edit_file: 'pen',
+  send_file: 'paperclip',
+  run_python: 'terminal',
+  web_search: 'search',
+  read_webpage: 'globe',
+  academic_search: 'library',
+  generate_image: 'image'
+};
+
+function toolIconName(name) {
+  if (String(name || '').startsWith('mcp__')) return 'plug';
+  return TOOL_ICONS[name] || 'wrench';
+}
+
+function toolFallbackLabel(tool) {
+  const name = String(tool.name || '');
+  const args = tool.args || {};
+  const file = basename(String(args.path || ''));
+  if (name === 'read_file') return `读取文件 ${file}`;
+  if (name === 'list_files') return '查看工作区文件';
+  if (name === 'write_file') return `写入文件 ${file}`;
+  if (name === 'edit_file') return `编辑文件 ${file}`;
+  if (name === 'send_file') return `发送文件 ${file}`;
+  if (name === 'run_python') return '运行 Python 代码';
+  if (name === 'web_search') return `搜索「${String(args.query || '').slice(0, 34)}」`;
+  if (name === 'read_webpage') return '阅读网页';
+  if (name === 'academic_search') return '检索学术文献';
+  if (name === 'generate_image') return '生成图片';
+  if (name.startsWith('mcp__')) return `调用 MCP 工具 ${name.replace(/^mcp__[^_]+_/, '')}`;
+  return tool.label || name || '工具调用';
+}
+
+function toolStatusMeta(tool) {
+  if (tool.status === 'running') return { label: '执行中', cls: 'running' };
+  if (tool.status === 'error') return { label: '失败', cls: 'error' };
+  if (tool.status === 'stopped') return { label: '已停止', cls: 'stopped' };
+  if (tool.duration) {
+    const label = tool.duration < 1000
+      ? `${Math.max(1, Math.round(tool.duration))} ms`
+      : `${(tool.duration / 1000).toFixed(1)} s`;
+    return { label, cls: 'done' };
+  }
+  return { label: '完成', cls: 'done' };
+}
+
+function renderProcess(msg, isLive, ui = {}) {
+  const rounds = normalizeProcessRounds(msg);
+  if (!rounds.length) return '';
+  const tools = Array.isArray(msg.toolCalls) ? msg.toolCalls : [];
+  const toolMap = new Map(tools.map((tool) => [tool.id, tool]));
+  const used = new Set();
+  const items = [];
+  for (const round of rounds) {
+    if (round.reasoning) {
+      items.push(`<div class="proc-think"><span class="proc-mini-icon">${icon('lightbulb', 14)}</span><div class="proc-think-text">${esc(round.reasoning)}</div></div>`);
+    }
+    if (round.text && round.toolIds.length) {
+      items.push(`<div class="proc-narration">${renderMarkdown(round.text)}</div>`);
+    }
+    for (const toolId of round.toolIds) {
+      const tool = toolMap.get(toolId);
+      if (!tool) continue;
+      used.add(toolId);
+      items.push(renderProcessStep(tool, ui));
+    }
+  }
+  for (const tool of tools) {
+    if (used.has(tool.id)) continue;
+    items.push(renderProcessStep(tool, ui));
+  }
+  if (!items.length) return '';
+
+  const key = ui.key || msg.id || 'live';
+  const open = ui.procOpen?.has(key) ? ui.procOpen.get(key) : Boolean(isLive || ui.defaultOpen);
+  const state = msg.error ? 'error' : isLive ? 'running' : msg.stopped ? 'stopped' : 'done';
+  const stateLabel = msg.error ? '出错' : isLive ? '执行中' : msg.stopped ? '已停止' : '已完成';
+  const title = msg.processTitle || taskTitle('');
+  return `<details class="proc" data-proc data-proc-key="${esc(key)}" ${open ? 'open' : ''}>
+    <summary class="proc-head">
+      <span class="proc-chevron">${icon('chevron-down', 14)}</span>
+      <span class="proc-title">${esc(title)}</span>
+      <span class="proc-state ${state}">${state === 'running' ? '<span class="proc-spinner"></span>' : ''}${stateLabel}</span>
+    </summary>
+    <div class="proc-body">${items.join('')}</div>
+  </details>`;
+}
+
+function renderProcessStep(tool, ui = {}) {
+  const status = toolStatusMeta(tool);
+  const label = tool.label || toolFallbackLabel(tool);
   const args = tool.args && Object.keys(tool.args).length
     ? JSON.stringify(tool.args, null, 2)
-    : (tool.rawArgs || '{}');
-  return `<div class="tool-card ${status === 'running' ? 'running' : status === 'error' ? 'error' : ''}">
-    <div class="tool-head">
-      ${icon('terminal', 13)}
-      <span class="tool-name">${esc(tool.name || 'tool')}</span>
-      <span class="tool-status">${statusText}</span>
-    </div>
-    <div class="tool-body">
-      <details class="tool-args">
-        <summary>调用参数</summary>
-        <pre>${esc(truncateText(args, 5000))}</pre>
-      </details>
+    : (tool.rawArgs || '');
+  const open = ui.stepOpen?.has(tool.id);
+  const statusIcon = status.cls === 'running'
+    ? '<span class="proc-spinner"></span>'
+    : status.cls === 'error'
+      ? icon('x', 12)
+      : status.cls === 'stopped'
+        ? icon('stop', 10)
+        : icon('check', 12);
+  return `<details class="proc-step ${status.cls}" data-step-detail="${esc(tool.id || '')}" ${open ? 'open' : ''}>
+    <summary>
+      <span class="proc-step-icon">${icon(toolIconName(tool.name), 14)}</span>
+      <span class="proc-step-label">${esc(label)}</span>
+      <span class="proc-step-status">${statusIcon}<span>${status.label}</span></span>
+    </summary>
+    <div class="proc-step-body">
+      ${args ? `<div class="proc-detail-label">参数</div><pre>${esc(truncateText(args, 4000))}</pre>` : ''}
       ${tool.result !== undefined && tool.result !== '' ? `
-        <div class="tool-result-label">输出</div>
-        <div class="tool-result ${status === 'error' ? 'tool-error-text' : ''}">${esc(truncateText(String(tool.result), 7000))}</div>` : ''}
+        <div class="proc-detail-label">输出</div>
+        <div class="proc-detail-result ${status.cls === 'error' ? 'is-error' : ''}">${esc(truncateText(String(tool.result), 5000))}</div>` : ''}
+      ${!args && (tool.result === undefined || tool.result === '') ? '<div class="proc-detail-empty">没有更多细节</div>' : ''}
     </div>
+  </details>`;
+}
+
+function renderSentFiles(msg) {
+  const files = Array.isArray(msg.files) ? msg.files : [];
+  if (!files.length) return '';
+  const convId = state.currentConversation?.id || '';
+  return `<div class="sent-files">
+    <div class="sent-files-head">${icon('paperclip', 13)}<span>已发送 ${files.length} 个文件</span></div>
+    <div class="sent-files-list">${files.map((file) => {
+      const url = convId ? `/api/workspace-file?scope=${encodeURIComponent(convId)}&path=${encodeURIComponent(file.path)}` : '';
+      const isImage = /^image\//.test(file.mime || '') && !/svg/i.test(file.mime || '');
+      return `<div class="sent-file">
+        ${isImage && url
+          ? `<button class="sent-file-thumb" data-open-file="${esc(file.path)}" aria-label="预览 ${esc(file.name)}"><img src="${esc(url)}" alt="" loading="lazy" /></button>`
+          : `<span class="sent-file-icon">${icon(isImage ? 'image' : 'file', 18)}</span>`}
+        <div class="sent-file-copy">
+          <button class="sent-file-name" data-open-file="${esc(file.path)}" title="${esc(file.path)}">${esc(file.title || file.name || file.path)}</button>
+          <span class="sent-file-meta">${esc(file.path)}${file.size ? ` · ${fmtBytes(file.size)}` : ''}</span>
+          ${file.note ? `<span class="sent-file-note">${esc(file.note)}</span>` : ''}
+        </div>
+        ${url ? `<a class="icon-btn small" href="${esc(url)}&download=1" title="下载" aria-label="下载">${icon('download', 15)}</a>` : ''}
+      </div>`;
+    }).join('')}</div>
   </div>`;
 }
 
