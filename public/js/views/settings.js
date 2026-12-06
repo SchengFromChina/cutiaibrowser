@@ -2,19 +2,9 @@ import { api } from '../api.js';
 import { icon } from '../icons.js';
 import { state } from '../state.js';
 import {
-  esc, toast, fmtDate, openModal, confirmDialog, hero, badge, modelSelectHtml
+  esc, toast, fmtDate, openModal, closeModal, confirmDialog, hero, badge, modelSelectHtml
 } from '../ui.js';
-
-const PROVIDER_PRESETS = [
-  { name: 'OpenAI', baseUrl: 'https://api.openai.com/v1', model: 'gpt-4.1-mini', models: ['gpt-4.1', 'gpt-4.1-mini', 'o4-mini'], imageModel: 'gpt-image-1' },
-  { name: 'Moonshot', baseUrl: 'https://api.moonshot.cn/v1', model: 'moonshot-v1-128k', models: ['moonshot-v1-128k', 'moonshot-v1-32k'], imageModel: '' },
-  { name: 'DeepSeek', baseUrl: 'https://api.deepseek.com/v1', model: 'deepseek-chat', models: ['deepseek-chat', 'deepseek-reasoner'], imageModel: '' },
-  { name: 'OpenRouter', baseUrl: 'https://openrouter.ai/api/v1', model: 'openai/gpt-4.1-mini', models: ['openai/gpt-4.1-mini', 'anthropic/claude-sonnet-4'], imageModel: '' },
-  { name: 'SiliconFlow', baseUrl: 'https://api.siliconflow.cn/v1', model: 'deepseek-ai/DeepSeek-V3', models: ['deepseek-ai/DeepSeek-V3', 'Qwen/Qwen2.5-72B-Instruct'], imageModel: '' },
-  { name: 'Groq', baseUrl: 'https://api.groq.com/openai/v1', model: 'llama-3.3-70b-versatile', models: ['llama-3.3-70b-versatile'], imageModel: '' },
-  { name: 'Ollama', baseUrl: 'http://localhost:11434/v1', model: 'qwen3:8b', models: ['qwen3:8b', 'llama3.2'], imageModel: '' },
-  { name: '自定义中转', baseUrl: 'https://api.example.com/v1', model: '', models: [], imageModel: '' }
-];
+import { PROVIDER_PRESETS, PRESET_CATEGORIES } from '../provider-presets.js';
 
 export async function mountSettings(ctx) {
   ctx.setTopbar({
@@ -50,12 +40,18 @@ export async function mountSettings(ctx) {
         <section class="settings-section" id="settings-api">
           <div class="settings-section-head">
             <div><h2>API</h2></div>
-            <button class="btn btn-outline btn-sm" id="add-provider">${icon('plus', 14)}添加提供商</button>
+            <div class="form-actions">
+              <button class="btn btn-sm" id="open-provider-presets">${icon('sparkles', 14)}快速添加</button>
+              <button class="btn btn-outline btn-sm" id="add-provider">${icon('plus', 14)}手动配置</button>
+            </div>
           </div>
           <div class="provider-list" id="provider-list"></div>
-          <div class="mt-24">
-            <div class="zone-label">快速添加</div>
-            <div class="preset-buttons" id="provider-presets"></div>
+          <div class="preset-launch">
+            <div class="preset-launch-copy">
+              <div class="zone-label">快速添加</div>
+              <p class="mini">OpenCode Go、Pi、Claude、OpenAI、Gemini、DeepSeek、Kimi 等 ${PROVIDER_PRESETS.length} 个 OpenAI 兼容服务，选中后自动填好地址与模型。</p>
+            </div>
+            <button class="btn btn-outline btn-sm" id="open-provider-presets-2">${icon('grid', 14)}浏览预设</button>
           </div>
           <div id="provider-editor-root"></div>
           <div class="section" style="margin-top:40px">
@@ -80,7 +76,7 @@ export async function mountSettings(ctx) {
               </div>
               <button class="switch ${fallbackBing ? 'on' : ''}" id="search-fallback-bing" role="switch" aria-checked="${fallbackBing}"></button>
             </div>
-            <p class="mini mt-8">Bing 与 DuckDuckGo 无需额外配置；SearXNG 需填写可用地址。Node 不会自动读取系统代理，如需走代理，请设置 HTTPS_PROXY 后通过 start.bat 启动（会自动启用 --use-env-proxy）。</p>
+            <p class="mini mt-8">Bing 与 DuckDuckGo 无需额外配置；SearXNG 需填写可用地址。start.bat 会自动探测系统代理或本机 7890 等端口并注入 HTTPS_PROXY（手动设置的环境变量优先）；使用 TUN 模式时无需任何配置。</p>
           </div>
         </section>
 
@@ -308,10 +304,65 @@ export async function mountSettings(ctx) {
     });
   });
 
-  document.getElementById('provider-presets').innerHTML = PROVIDER_PRESETS.map((preset, index) => `<button data-preset="${index}" type="button">${esc(preset.name)}</button>`).join('');
-  document.querySelectorAll('[data-preset]').forEach((btn) => btn.addEventListener('click', () => {
-    const preset = PROVIDER_PRESETS[Number(btn.dataset.preset)];
-    if (!preset) return;
+  document.getElementById('open-provider-presets')?.addEventListener('click', openProviderPresetsModal);
+  document.getElementById('open-provider-presets-2')?.addEventListener('click', openProviderPresetsModal);
+
+  function openProviderPresetsModal() {
+    openModal({
+      title: '快速添加提供商',
+      wide: true,
+      body: `<div class="preset-picker">
+        <div class="preset-search-wrap">
+          ${icon('search', 16)}
+          <input class="input preset-search" id="preset-search" placeholder="搜索服务、Base URL 或模型，例如 OpenCode Go / Pi / Claude / DeepSeek" autocomplete="off" />
+        </div>
+        <div class="preset-category-bar" id="preset-categories">
+          ${PRESET_CATEGORIES.map((category) => `<button type="button" class="preset-chip ${category === '全部' ? 'active' : ''}" data-preset-category="${esc(category)}">${esc(category)}</button>`).join('')}
+        </div>
+        <div class="preset-grid" id="preset-grid"></div>
+        <p class="mini preset-foot">预设只填好 Base URL、初始模型与备注；API Key 只保存在本机 <code>data/settings.json</code>。添加后点「测试连接」可拉取该账号真正可用的模型列表。</p>
+      </div>`,
+      onMount: (overlay) => {
+        let category = '全部';
+        const grid = overlay.querySelector('#preset-grid');
+        const searchInput = overlay.querySelector('#preset-search');
+        const render = () => {
+          const needle = searchInput.value.trim().toLowerCase();
+          const items = PROVIDER_PRESETS.filter((preset) => {
+            if (category !== '全部' && preset.category !== category) return false;
+            if (!needle) return true;
+            return [preset.name, preset.category, preset.description, preset.baseUrl, preset.model, ...(preset.models || [])]
+              .join(' ')
+              .toLowerCase()
+              .includes(needle);
+          });
+          grid.innerHTML = items.length
+            ? items.map(presetCardHtml).join('')
+            : `<div class="empty-inline preset-empty">没有匹配的提供商，换个关键词试试。</div>`;
+          grid.querySelectorAll('[data-preset-id]').forEach((btn) => {
+            btn.addEventListener('click', () => {
+              const preset = PROVIDER_PRESETS.find((item) => item.id === btn.dataset.presetId);
+              if (!preset) return;
+              closeModal();
+              applyProviderPreset(preset);
+            });
+          });
+        };
+        searchInput.addEventListener('input', render);
+        overlay.querySelectorAll('[data-preset-category]').forEach((btn) => {
+          btn.addEventListener('click', () => {
+            category = btn.dataset.presetCategory || '全部';
+            overlay.querySelectorAll('[data-preset-category]').forEach((item) => item.classList.toggle('active', item === btn));
+            render();
+          });
+        });
+        render();
+        searchInput.focus();
+      }
+    });
+  }
+
+  function applyProviderPreset(preset) {
     editingId = '__new__';
     renderProviderEditor({
       id: `custom-${Date.now().toString(36)}`,
@@ -321,12 +372,14 @@ export async function mountSettings(ctx) {
       apiKey: '',
       hasKey: false,
       model: preset.model,
-      models: preset.models,
-      imageModel: preset.imageModel,
-      note: ''
+      models: [...(preset.models || [])],
+      imageModel: preset.imageModel || '',
+      note: preset.note || '',
+      keyPlaceholder: preset.keyPlaceholder || 'sk-...'
     });
     document.getElementById('provider-editor-root')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-  }));
+    toast(`已选择「${preset.name}」，填入 API Key 后保存`, { type: 'default' });
+  }
 
   function renderProviders() {
     const list = document.getElementById('provider-list');
@@ -382,7 +435,7 @@ export async function mountSettings(ctx) {
         <label class="field"><span class="field-label">显示名称</span><input class="input" id="provider-name" value="${esc(provider.name)}" placeholder="名称" /></label>
         <label class="field"><span class="field-label">类型</span><input class="input" value="OpenAI 兼容" disabled /></label>
         <label class="field field-full"><span class="field-label">Base URL</span><input class="input input-code" id="provider-base" value="${esc(provider.baseUrl || '')}" placeholder="https://api.openai.com/v1" /></label>
-        <label class="field field-full"><span class="field-label">API Key</span><input class="input input-code" id="provider-key" type="password" placeholder="${provider.hasKey ? '已保存，留空保持不变' : 'sk-...'}" /></label>
+        <label class="field field-full"><span class="field-label">API Key</span><input class="input input-code" id="provider-key" type="password" placeholder="${provider.hasKey ? '已保存，留空保持不变' : esc(provider.keyPlaceholder || 'sk-...')}" /></label>
         <label class="field"><span class="field-label">默认文本模型</span><input class="input input-code" id="provider-model" value="${esc(provider.model || '')}" placeholder="gpt-4.1-mini" /></label>
         <label class="field"><span class="field-label">图片模型</span><input class="input input-code" id="provider-image-model" value="${esc(provider.imageModel || '')}" placeholder="gpt-image-1" /></label>
         <label class="field field-full"><span class="field-label">可选模型（每行一个）</span><textarea class="input input-code" id="provider-models" rows="4" placeholder="gpt-4.1&#10;gpt-4.1-mini">${esc((provider.models || []).join('\n'))}</textarea></label>
@@ -576,7 +629,23 @@ export async function mountSettings(ctx) {
 
   return () => {
     if (observer) observer.disconnect();
+    closeModal();
   };
+}
+
+function presetCardHtml(preset) {
+  let host = preset.baseUrl;
+  try { host = new URL(preset.baseUrl).host; } catch { /* keep raw */ }
+  const glyph = preset.name.replace(/[^A-Za-z0-9\u4e00-\u9fa5]/g, '').slice(0, 2).toUpperCase() || 'AI';
+  return `<button type="button" class="preset-card" data-preset-id="${esc(preset.id)}">
+    <span class="preset-glyph">${esc(glyph)}</span>
+    <span class="preset-card-body">
+      <span class="preset-card-head"><strong>${esc(preset.name)}</strong><span class="preset-tag">${esc(preset.category)}</span></span>
+      <span class="preset-card-desc">${esc(preset.description)}</span>
+      <span class="preset-card-meta"><span>${esc(host)}</span><span>${esc(preset.model || '默认模型')}</span></span>
+    </span>
+    <span class="preset-card-arrow">${icon('arrow-up-right', 15)}</span>
+  </button>`;
 }
 
 function clamp(value, min, max) {

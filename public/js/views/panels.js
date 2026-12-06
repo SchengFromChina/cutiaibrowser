@@ -19,7 +19,7 @@ export async function mountCutiAI(ctx) {
   setPageTopbar(ctx, 'CutiAI');
   let usage = state.bootstrap?.usage || {};
   let stats = state.bootstrap?.stats || {};
-  let cutiai = state.cutiai || { systemPrompt: '', memories: [] };
+  let cutiai = state.cutiai || { systemPrompt: '', memoryEnabled: true, memories: [] };
   try {
     const [usageData, cutiaiData] = await Promise.all([api('/api/usage'), api('/api/cutiai')]);
     usage = usageData;
@@ -33,7 +33,7 @@ export async function mountCutiAI(ctx) {
     <div class="page-head">
       <div>
         <h1 class="page-title">CutiAI</h1>
-        <div class="page-sub">全局指令 · 长期记忆 · 用量</div>
+        <div class="page-sub">全局指令 · 跨对话记忆 · 用量</div>
       </div>
     </div>
 
@@ -61,10 +61,17 @@ export async function mountCutiAI(ctx) {
         <div class="form-actions mt-16"><button class="btn" id="save-prompt">保存</button><span class="mini" id="prompt-status">${cutiai.systemPrompt ? '已配置' : ''}</span></div>
       </section>
       <section>
-        <div class="section-head"><div><h2 class="section-title">长期记忆</h2></div><span class="badge badge-outline" id="memory-count">${cutiai.memories.length}</span></div>
-        <div class="stack-8" id="memory-list">${renderMemories(cutiai.memories)}</div>
+        <div class="section-head"><div><h2 class="section-title">跨对话记忆</h2></div><span class="badge badge-outline" id="memory-count">${cutiai.memories.length}</span></div>
+        <div class="toggle-row memory-toggle">
+          <div class="toggle-copy">
+            <div class="toggle-title">启用跨对话记忆</div>
+            <div class="toggle-desc">开启后，Cuti 会获得 <code>save_memory</code> 核心工具；重要信息可被保存，并在每次对话开始时自动载入。</div>
+          </div>
+          <button class="switch ${cutiai.memoryEnabled !== false ? 'on' : ''}" id="memory-enabled" role="switch" aria-checked="${cutiai.memoryEnabled !== false}"></button>
+        </div>
+        <div class="stack-8 memory-list" id="memory-list">${renderMemories(cutiai.memories)}</div>
         <div class="mt-16">
-          <textarea class="input" id="memory-text" rows="2" placeholder="新增一条长期记忆"></textarea>
+          <textarea class="input" id="memory-text" rows="2" placeholder="手动新增一条跨对话记忆"></textarea>
           <div class="form-actions mt-8"><button class="btn btn-outline" id="add-memory">加入记忆</button></div>
         </div>
       </section>
@@ -92,6 +99,23 @@ export async function mountCutiAI(ctx) {
     }
   });
 
+  document.getElementById('memory-enabled')?.addEventListener('click', async (event) => {
+    const btn = event.currentTarget;
+    const next = !btn.classList.contains('on');
+    btn.disabled = true;
+    try {
+      const data = await api('/api/cutiai', { method: 'PUT', body: { memoryEnabled: next } });
+      state.cutiai = data.cutiai;
+      btn.classList.toggle('on', data.cutiai.memoryEnabled !== false);
+      btn.setAttribute('aria-checked', String(data.cutiai.memoryEnabled !== false));
+      toast(next ? '跨对话记忆已启用' : '跨对话记忆已关闭', { type: 'success' });
+    } catch (err) {
+      toast(err.message, { type: 'error' });
+    } finally {
+      btn.disabled = false;
+    }
+  });
+
   document.getElementById('add-memory')?.addEventListener('click', async () => {
     const input = document.getElementById('memory-text');
     const text = input.value.trim();
@@ -100,26 +124,53 @@ export async function mountCutiAI(ctx) {
       const data = await api('/api/cutiai/memories', { method: 'POST', body: { text } });
       state.cutiai = data.cutiai;
       input.value = '';
-      document.getElementById('memory-list').innerHTML = renderMemories(state.cutiai.memories);
-      document.getElementById('memory-count').textContent = String(state.cutiai.memories.length);
-      bindMemoryDelete();
-      toast('已加入记忆', { type: 'success' });
+      refreshMemoryList();
+      toast('已加入跨对话记忆', { type: 'success' });
     } catch (err) {
       toast(err.message, { type: 'error' });
     }
   });
 
-  function bindMemoryDelete() {
+  function refreshMemoryList() {
+    const list = document.getElementById('memory-list');
+    if (list) list.innerHTML = renderMemories(state.cutiai.memories);
+    const count = document.getElementById('memory-count');
+    if (count) count.textContent = String(state.cutiai.memories.length);
+    bindMemoryActions();
+  }
+
+  function bindMemoryActions() {
+    document.querySelectorAll('[data-memory-edit]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const memory = (state.cutiai.memories || []).find((item) => item.id === btn.dataset.memoryEdit);
+        if (!memory) return;
+        const text = await promptDialog({
+          title: '编辑跨对话记忆',
+          label: 'Cuti 会在后续对话中读到这段描述',
+          value: memory.text,
+          confirmLabel: '保存修改',
+          textarea: true
+        });
+        if (!text) return;
+        try {
+          const data = await api(`/api/cutiai/memories/${encodeURIComponent(memory.id)}`, { method: 'PUT', body: { text } });
+          state.cutiai = data.cutiai;
+          refreshMemoryList();
+          toast('记忆已更新', { type: 'success' });
+        } catch (err) {
+          toast(err.message, { type: 'error' });
+        }
+      });
+    });
+
     document.querySelectorAll('[data-memory-del]').forEach((btn) => {
       btn.addEventListener('click', async () => {
         const ok = await confirmDialog({ title: '删除记忆', message: '删除后不再注入后续对话。', confirmLabel: '删除', danger: true });
         if (!ok) return;
         try {
-          const data = await api(`/api/cutiai/memories/${btn.dataset.memoryDel}`, { method: 'DELETE' });
+          const data = await api(`/api/cutiai/memories/${encodeURIComponent(btn.dataset.memoryDel)}`, { method: 'DELETE' });
           state.cutiai = data.cutiai;
-          document.getElementById('memory-list').innerHTML = renderMemories(state.cutiai.memories);
-          document.getElementById('memory-count').textContent = String(state.cutiai.memories.length);
-          bindMemoryDelete();
+          refreshMemoryList();
           toast('记忆已删除', { type: 'success' });
         } catch (err) {
           toast(err.message, { type: 'error' });
@@ -127,17 +178,21 @@ export async function mountCutiAI(ctx) {
       });
     });
   }
-  bindMemoryDelete();
+
+  bindMemoryActions();
   return () => {};
 }
 
 function renderMemories(memories) {
   if (!memories?.length) {
-    return `<div class="empty-inline">还没有长期记忆</div>`;
+    return `<div class="empty-inline">还没有跨对话记忆。开启上方开关后，Cuti 会在重要信息出现时主动保存。</div>`;
   }
   return memories.map((memory) => `<div class="memory-item">
-    <div class="memory-text">${esc(memory.text)}<div class="memory-meta">${esc(relativeTime(memory.createdAt))}</div></div>
-    <button class="icon-btn small" data-memory-del="${esc(memory.id)}" title="删除" aria-label="删除记忆">${icon('trash', 14)}</button>
+    <div class="memory-text">${esc(memory.text)}<div class="memory-meta">${esc(memory.source === 'ai' ? '由 Cuti 保存' : '手动添加')} · ${esc(relativeTime(memory.updatedAt || memory.createdAt))}</div></div>
+    <div class="memory-actions">
+      <button class="icon-btn small" data-memory-edit="${esc(memory.id)}" title="编辑" aria-label="编辑记忆">${icon('pen', 14)}</button>
+      <button class="icon-btn small" data-memory-del="${esc(memory.id)}" title="删除" aria-label="删除记忆">${icon('trash', 14)}</button>
+    </div>
   </div>`).join('');
 }
 

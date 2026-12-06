@@ -153,6 +153,7 @@ export async function mountChat(ctx, id) {
   let drawerEls = null;
   let renderQueued = false;
   const procOpen = new Map();
+  const reasonOpen = new Map();
   const stepOpen = new Set();
   const recommendedPlugins = new Set();
 
@@ -226,15 +227,15 @@ export async function mountChat(ctx, id) {
       });
       return;
     }
-    inner.innerHTML = messages.map((msg, index) => renderMessage(msg, false, {
+    inner.innerHTML = messages.map((msg) => renderMessage(msg, false, {
       procOpen,
+      reasonOpen,
       stepOpen,
-      key: msg.id,
-      defaultOpen: index === messages.length - 1
+      key: msg.id
     })).join('');
     if (live) {
       const wrapper = document.createElement('div');
-      wrapper.innerHTML = renderMessage(live, true, { procOpen, stepOpen, key: 'live' });
+      wrapper.innerHTML = renderMessage(live, true, { procOpen, reasonOpen, stepOpen, key: 'live' });
       liveEl = wrapper.firstElementChild;
       inner.appendChild(liveEl);
     }
@@ -278,18 +279,31 @@ export async function mountChat(ctx, id) {
         else stepOpen.delete(id);
       });
     });
+    inner.querySelectorAll('[data-reason-detail]').forEach((details) => {
+      if (details.dataset.bound) return;
+      details.dataset.bound = '1';
+      details.addEventListener('toggle', () => {
+        const key = details.dataset.reasonDetail;
+        if (!key) return;
+        reasonOpen.set(key, details.open);
+        const stateEl = details.querySelector('.reasoning-state');
+        if (stateEl && !stateEl.classList.contains('running')) {
+          stateEl.textContent = details.open ? '展开' : '已折叠';
+        }
+      });
+    });
   }
 
   function renderLive() {
     if (!live || destroyed) return;
     if (!liveEl) {
       const wrapper = document.createElement('div');
-      wrapper.innerHTML = renderMessage(live, true, { procOpen, stepOpen, key: 'live' });
+      wrapper.innerHTML = renderMessage(live, true, { procOpen, reasonOpen, stepOpen, key: 'live' });
       liveEl = wrapper.firstElementChild;
       inner.appendChild(liveEl);
     } else {
       const wrapper = document.createElement('div');
-      wrapper.innerHTML = renderMessage(live, true, { procOpen, stepOpen, key: 'live' });
+      wrapper.innerHTML = renderMessage(live, true, { procOpen, reasonOpen, stepOpen, key: 'live' });
       const next = wrapper.firstElementChild;
       liveEl.replaceWith(next);
       liveEl = next;
@@ -360,6 +374,10 @@ export async function mountChat(ctx, id) {
       usage: null
     };
     liveEl = null;
+    procOpen.delete('live');
+    for (const key of [...reasonOpen.keys()]) {
+      if (String(key).startsWith('live:')) reasonOpen.delete(key);
+    }
     streaming = true;
     userStopped = false;
     state.streaming = true;
@@ -492,7 +510,10 @@ export async function mountChat(ctx, id) {
     if (destroyed) return;
 
     if (donePayload?.message) {
-      if (procOpen.has('live')) procOpen.set(donePayload.message.id, procOpen.get('live'));
+      procOpen.delete('live');
+      for (const key of [...reasonOpen.keys()]) {
+        if (String(key).startsWith('live:')) reasonOpen.delete(key);
+      }
       conversation.messages.push(donePayload.message);
       conversation.title = donePayload.conversation?.title || conversation.title;
       conversation.updatedAt = donePayload.conversation?.updatedAt || new Date().toISOString();
@@ -542,6 +563,10 @@ export async function mountChat(ctx, id) {
 
   async function reloadConversation() {
     if (destroyed) return;
+    procOpen.delete('live');
+    for (const key of [...reasonOpen.keys()]) {
+      if (String(key).startsWith('live:')) reasonOpen.delete(key);
+    }
     try {
       const data = await api(`/api/conversations/${conversation.id}`);
       conversation = data.conversation;
@@ -895,7 +920,8 @@ const TOOL_ICONS = {
   web_search: 'search',
   read_webpage: 'globe',
   academic_search: 'library',
-  generate_image: 'image'
+  generate_image: 'image',
+  save_memory: 'brain'
 };
 
 function toolIconName(name) {
@@ -920,6 +946,7 @@ function toolFallbackLabel(tool) {
   if (name === 'read_webpage') return '阅读网页';
   if (name === 'academic_search') return '检索学术文献';
   if (name === 'generate_image') return '生成图片';
+  if (name === 'save_memory') return `保存跨对话记忆「${String(args.text || '').slice(0, 24)}」`;
   if (name.startsWith('mcp__')) return `调用 MCP 工具 ${name.replace(/^mcp__[^_]+_/, '')}`;
   return tool.label || name || '工具调用';
 }
@@ -937,6 +964,17 @@ function toolStatusMeta(tool) {
   return { label: '完成', cls: 'done' };
 }
 
+function renderReasoningBlock(text, { key, isLive, open }) {
+  return `<details class="reasoning-block" data-reason-detail="${esc(key)}" ${open ? 'open' : ''}>
+    <summary class="reasoning-head">
+      <span class="reasoning-chevron">${icon('chevron-down', 13)}</span>
+      <span class="reasoning-title">思考链</span>
+      <span class="reasoning-state ${isLive ? 'running' : ''}">${isLive ? '<span class="proc-spinner"></span>推理中' : open ? '展开' : '已折叠'}</span>
+    </summary>
+    <div class="reasoning-body">${esc(text)}</div>
+  </details>`;
+}
+
 function renderProcess(msg, isLive, ui = {}) {
   const rounds = normalizeProcessRounds(msg);
   if (!rounds.length) return '';
@@ -944,9 +982,13 @@ function renderProcess(msg, isLive, ui = {}) {
   const toolMap = new Map(tools.map((tool) => [tool.id, tool]));
   const used = new Set();
   const items = [];
+  const key = ui.key || msg.id || 'live';
   for (const round of rounds) {
     if (round.reasoning) {
-      items.push(`<div class="proc-think"><span class="proc-mini-icon">${icon('lightbulb', 14)}</span><div class="proc-think-text">${esc(round.reasoning)}</div></div>`);
+      const reasoningKey = `${key}:reason:${round.index}`;
+      const stored = ui.reasonOpen?.get(reasoningKey);
+      const open = stored !== undefined ? Boolean(stored) : Boolean(isLive);
+      items.push(renderReasoningBlock(round.reasoning, { key: reasoningKey, isLive, open }));
     }
     if (round.text && round.toolIds.length) {
       items.push(`<div class="proc-narration">${renderMarkdown(round.text)}</div>`);
@@ -964,8 +1006,7 @@ function renderProcess(msg, isLive, ui = {}) {
   }
   if (!items.length) return '';
 
-  const key = ui.key || msg.id || 'live';
-  const open = ui.procOpen?.has(key) ? ui.procOpen.get(key) : Boolean(isLive || ui.defaultOpen);
+  const open = ui.procOpen?.has(key) ? ui.procOpen.get(key) : Boolean(isLive);
   const state = msg.error ? 'error' : isLive ? 'running' : msg.stopped ? 'stopped' : 'done';
   const stateLabel = msg.error ? '出错' : isLive ? '执行中' : msg.stopped ? '已停止' : '已完成';
   const title = msg.processTitle || taskTitle('');

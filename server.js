@@ -8,7 +8,7 @@ import { PUBLIC_DIR, DATA_DIR, DECKS_DIR, RESEARCH_DIR, VERSION, ensureDirs, STU
 import {
   publicSettings, updateSettings, getSettings, createConversation, listConversations, getConversation,
   saveConversation, updateConversation, deleteConversation, appendMessage,
-  getCutiAI, saveCutiAI, addMemory, removeMemory,
+  getCutiAI, saveCutiAI, addMemory, updateMemory, removeMemory,
   getPluginsData, savePluginsData, togglePlugin, setPluginCredentials, clearPluginCredentials,
   getWorkbench, saveWorkbench,
   getTasks, createTask, updateTask, deleteTask, taskRunNow,
@@ -286,7 +286,10 @@ async function handleApi(req, res, url) {
 
   if (pathname === '/api/cutiai' && (method === 'PUT' || method === 'PATCH')) {
     const body = await readJsonBody(req);
-    const data = saveCutiAI({ systemPrompt: String(body.systemPrompt ?? '') });
+    const patch = {};
+    if (body.systemPrompt !== undefined) patch.systemPrompt = String(body.systemPrompt ?? '');
+    if (body.memoryEnabled !== undefined) patch.memoryEnabled = Boolean(body.memoryEnabled);
+    const data = saveCutiAI(patch);
     sendJson(res, 200, { cutiai: data });
     return;
   }
@@ -299,6 +302,12 @@ async function handleApi(req, res, url) {
   }
 
   const memoryMatch = pathname.match(/^\/api\/cutiai\/memories\/([^/]+)$/);
+  if ((method === 'PUT' || method === 'PATCH') && memoryMatch) {
+    const body = await readJsonBody(req);
+    const memory = updateMemory(decodeURIComponent(memoryMatch[1]), body.text);
+    sendJson(res, 200, { memory, cutiai: getCutiAI() });
+    return;
+  }
   if (method === 'DELETE' && memoryMatch) {
     const data = removeMemory(decodeURIComponent(memoryMatch[1]));
     sendJson(res, 200, { cutiai: data });

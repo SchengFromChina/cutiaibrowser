@@ -56,11 +56,14 @@ $env:PORT="3211"; npm start
 | Groq | `https://api.groq.com/openai/v1` |
 | Ollama | `http://localhost:11434/v1` |
 | LM Studio | `http://localhost:1234/v1` |
-| OpenCode / Pi / 自建中转 | 它们提供的 OpenAI 兼容地址，通常以 `/v1` 结尾 |
+| OpenCode Go | `https://opencode.ai/inference/go/openai/v1` |
+| OpenCode Console（按量） | `https://opencode.ai/inference/openai/v1` |
+| Pi / Claude（经 OpenCode） | 使用 OpenCode Go 或 Console 的兼容地址 |
+| 自建中转 | 它们提供的 OpenAI 兼容地址，通常以 `/v1` 结尾 |
 
 在设置里可以：
 
-1. 点击预设快速创建一个提供商；
+1. 点击 **快速添加**，在弹窗中搜索并选择预设（OpenCode Go、Pi、Claude、OpenAI、Gemini、DeepSeek、Kimi 等 30+ 个服务）；
 2. 填入 Base URL 与 API Key；
 3. 点 **测试连接 / 拉取模型**；
 4. 保存后，在输入框的模型选择器里切换。
@@ -83,7 +86,7 @@ $env:PORT="3211"; npm start
   - **命令执行**（在工作区运行 Python、PowerShell、Java、Node 等真实命令）
   - **学术搜索**（Semantic Scholar）
   - **图片生成**（OpenAI 兼容 `/images/generations`）
-- 每轮回复会显示可折叠的执行过程：思考摘要、工具调用、耗时与中间说明；完成后默认展开最新一条，历史回复可自行展开。
+- 每轮回复会显示可折叠的执行过程：思考链、工具调用、耗时与中间说明。思考链在流式生成时默认展开、可随时折叠；问题回答结束后，思考链和工具调用链都会自动折叠，之后点击即可重新展开。
 - 只有通过 `send_file` 发送的文件才会出现在对话中；仅写入工作区、未发送的文件不会显示为交付物。
 - 对话顶部可以查看工作区、复制/导出对话、打开资源管理器。
 - 工作区抽屉可浏览文件、预览文本/图片、打开文档编辑器。
@@ -93,7 +96,7 @@ $env:PORT="3211"; npm start
 ### CutiAI
 
 - **全局提示词**：每次对话都会注入。
-- **跨对话记忆**：保存长期有效的身份、偏好与约束。
+- **跨对话记忆**：可开关。开启后 Cuti 获得 `save_memory` 核心工具，在用户提到重要、需要长期记住的事情时保存一句简短描述；记忆会在每次对话开始时自动载入，也可以在 CutiAI 页面手动新增、编辑和删除。
 - **用量统计**：按天、按模型统计 tokens；服务端没返回 usage 时按字符估算。
 
 ### 任务中心
@@ -213,7 +216,7 @@ data/
 - **命令执行工具会在本机执行 AI 生成的命令**，拥有当前用户权限。文件工具被限制在当前工作区，但命令本身不是沙箱。
 - **MCP 服务器是本地进程**，只添加可信命令。
 - 联网搜索、模型调用、图片生成会把相关请求发送给你配置的第三方服务；其他数据默认留在本机。
-- 搜索使用 Node 的 `fetch`，不会自动读取 Windows 系统代理。如需走代理，请设置 `HTTPS_PROXY`（例如 `http://127.0.0.1:7890`）后通过 `start.bat` 启动；脚本会在 Node 支持时自动附加 `--use-env-proxy`。
+- 搜索使用 Node 的 `fetch`，不会自动读取 Windows 系统代理。`start.bat` 会按顺序探测 `HTTPS_PROXY` / `HTTP_PROXY` 环境变量、系统代理注册表、本机常见代理端口（7890、7891、7897、10809 等），找到可用的 HTTP 代理后自动注入；也可以手动设置 `HTTPS_PROXY`（例如 `http://127.0.0.1:7890`）覆盖自动探测。使用 TUN 模式时无需任何配置。
 - 建议在独立系统用户或虚拟机中运行高风险的 AI 生成代码。
 
 ---
@@ -222,6 +225,9 @@ data/
 
 ```text
 server.js                 # HTTP 服务、SSE、静态文件与全部 API
+start.bat                 # Windows 启动脚本：自动探测并注入代理
+scripts/
+  proxy-detect.cjs        # 代理探测（环境变量 / 系统代理 / 本机端口）
 lib/
   agent.js                # OpenAI 兼容流式对话与工具回路
   tools.js                # 核心工具、MCP 工具与插件调度
