@@ -1,7 +1,9 @@
-import { api, streamSSE, uploadAttachment } from '../api.js';
+import { api, uploadAttachment } from '../api.js';
 import { icon } from '../icons.js';
 import { brandLogo } from '../logos.js';
 import { renderMarkdown } from '../markdown.js';
+import { startChatRun, stopChatRun, getChatRun, subscribeChatRun } from '../chat-runtime.js';
+import { openFileViewer, closeFileViewer } from '../file-viewer.js';
 import {
   state, resetDraft, defaultProvider, providerById, enabledPluginIds, displayModel, THINKING_LEVELS, thinkingById
 } from '../state.js';
@@ -143,11 +145,11 @@ export async function mountChat(ctx, id) {
 
   state.currentConversation = conversation;
   let destroyed = false;
-  let streaming = false;
-  let userStopped = false;
-  let controller = null;
-  let live = null;
+  let run = getChatRun(conversation.id);
+  let streaming = Boolean(run);
+  let live = run?.live || null;
   let liveEl = null;
+  let unsubscribeRun = null;
   let stickToBottom = true;
   let drawerOpen = false;
   let drawerEls = null;
@@ -156,6 +158,20 @@ export async function mountChat(ctx, id) {
   const reasonOpen = new Map();
   const stepOpen = new Set();
   const recommendedPlugins = new Set();
+
+  if (run && run.live) {
+    const lastUser = [...conversation.messages].reverse().find((msg) => msg.role === 'user');
+    const hasRunUser = Boolean(lastUser && lastUser.content === (run.body?.message || ''));
+    if (!hasRunUser) {
+      conversation.messages.push({
+        id: `pending-${run.startedAt}`,
+        role: 'user',
+        content: run.body?.message || '',
+        attachments: run.body?.attachments || [],
+        ts: new Date(run.startedAt).toISOString()
+      });
+    }
+  }
 
   ctx.view.innerHTML = `
     <div class="chat-shell">
@@ -189,6 +205,24 @@ export async function mountChat(ctx, id) {
 
   const onModelChanged = () => updateChatTopbar();
   window.addEventListener('cuti:chat-model-changed', onModelChanged);
+  const initialRun = getChatRun(conversation.id);
+  if (initialRun) {
+    run = initialRun;
+    live = initialRun.live;
+    streaming = true;
+    if (initialRun.title) conversation.title = initialRun.title;
+    renderMessages();
+    composer.setStreaming(true);
+    updateChatTopbar();
+    unsubscribeRun = subscribeChatRun(conversation.id, onRunEvent);
+  } else if (run) {
+    run = null;
+    live = null;
+    streaming = false;
+    renderMessages();
+    updateChatTopbar();
+    setTimeout(() => reloadConversation(), 350);
+  }
   composer.focus();
 
   /* ------------------------------- topbar -------------------------------- */
@@ -260,7 +294,12 @@ export async function mountChat(ctx, id) {
     inner.querySelectorAll('[data-open-file]').forEach((btn) => {
       if (btn.dataset.bound) return;
       btn.dataset.bound = '1';
-      btn.addEventListener('click', () => previewFile(btn.dataset.openFile));
+      btn.addEventListener('click', () => openFileViewer({
+        scope: conversation.id,
+        path: btn.dataset.openFile,
+        name: btn.dataset.fileName || '',
+        size: Number(btn.dataset.fileSize) || 0
+      }));
     });
     inner.querySelectorAll('[data-proc]').forEach((details) => {
       if (details.dataset.bound) return;
@@ -282,10 +321,18 @@ export async function mountChat(ctx, id) {
     inner.querySelectorAll('[data-reason-detail]').forEach((details) => {
       if (details.dataset.bound) return;
       details.dataset.bound = '1';
+      details.querySelector('summary')?.addEventListener('click', () => {
+        details.dataset.userToggle = '1';
+      });
       details.addEventListener('toggle', () => {
         const key = details.dataset.reasonDetail;
         if (!key) return;
-        reasonOpen.set(key, details.open);
+        // Programmatic open/close (auto-collapse while streaming) must not be
+        // mistaken for an explicit user choice.
+        if (details.dataset.userToggle === '1') {
+          details.dataset.userToggle = '';
+          reasonOpen.set(key, details.open);
+        }
         const stateEl = details.querySelector('.reasoning-state');
         if (stateEl && !stateEl.classList.contains('running')) {
           stateEl.textContent = details.open ? '展开' : '已折叠';
@@ -345,8 +392,47 @@ export async function mountChat(ctx, id) {
 
   /* ------------------------------ streaming ------------------------------ */
 
+  function onRunEvent(event, data) {
+    if (destroyed) return;
+    if (event === 'delta' || event === 'reasoning' || event === 'tool' || event === 'tool_result' || event === 'warning' || event === 'error') {
+      scheduleLiveRender();
+    } else if (event === 'file') {
+      if (drawerOpen) loadFiles();
+      scheduleLiveRender();
+    } else if (event === 'plugin_suggest') {
+      if (state.settings?.notifications?.pluginRecommend === false) return;
+      if (!data?.id || recommendedPlugins.has(data.id)) return;
+      recommendedPlugins.add(data.id);
+      const setup = data.kind === 'mcp' ? '添加并配置' : '配置';
+      toast(`${data.name} 更适合当前任务，${setup}后即可直接调用。`, {
+        title: '推荐配置插件',
+        actionLabel: '去配置',
+        duration: 9000,
+        onAction: () => ctx.navigate(`#/plugins?focus=${encodeURIComponent(data.id)}`)
+      });
+    } else if (event === 'title') {
+      if (data.title && conversation.title !== data.title) {
+        conversation.title = data.title;
+        updateChatTopbar();
+        ctx.renameChat({ ...conversation, title: data.title });
+      }
+    } else if (event === 'meta') {
+      conversation.providerId = data.provider?.id || conversation.providerId;
+      conversation.model = data.model || conversation.model;
+      updateChatTopbar();
+    } else if (event === 'done') {
+      finishRun(data);
+    } else if (event === 'stopped') {
+      finishStopped();
+    } else if (event === 'ended') {
+      finishEnded(data);
+    } else if (event === 'transport-error' && data?.message) {
+      toast(data.message, { type: 'error' });
+    }
+  }
+
   function sendMessage(text, attachments = []) {
-    if (streaming || destroyed) return;
+    if (streaming || destroyed || getChatRun(conversation.id)) return;
     const message = String(text || '').trim() || (attachments.length ? '请查看我上传的附件。' : '');
     if (!message) return;
     const userMessage = {
@@ -379,34 +465,16 @@ export async function mountChat(ctx, id) {
       if (String(key).startsWith('live:')) reasonOpen.delete(key);
     }
     streaming = true;
-    userStopped = false;
     state.streaming = true;
     composer.setStreaming(true);
     updateChatTopbar();
     renderMessages();
     stickToBottom = true;
     requestAnimationFrame(() => scrollToBottom(true));
-    runStream(message, attachments);  }
-
-  function liveRound(index) {
-    const numeric = Number(index);
-    const target = Number.isFinite(numeric)
-      ? numeric
-      : (live.rounds.length ? live.rounds[live.rounds.length - 1].index : 1);
-    let round = live.rounds.find((item) => item.index === target);
-    if (!round) {
-      round = { index: target, text: '', reasoning: '', toolIds: [] };
-      live.rounds.push(round);
-    }
-    return round;
-  }
-
-  async function runStream(message, attachments) {
-    controller = new AbortController();
-    let donePayload = null;
-    let streamError = '';
-    try {
-      await streamSSE('/api/chat', {
+    startChatRun({
+      conversation,
+      live,
+      body: {
         conversationId: conversation.id,
         message,
         attachments,
@@ -414,138 +482,46 @@ export async function mountChat(ctx, id) {
         model: composer.model,
         pluginIds: composer.getPluginIds(),
         thinkingLevel: composer.thinking
-      }, {
-        signal: controller.signal,
-        onEvent: (event, data) => {
-          if (destroyed) return;
-          if (event === 'delta') {
-            const round = liveRound(data.round);
-            round.text += data.text || '';
-            live.content += data.text || '';
-            scheduleLiveRender();
-          } else if (event === 'reasoning') {
-            const round = liveRound(data.round);
-            round.reasoning += data.text || '';
-            live.reasoning += data.text || '';
-            scheduleLiveRender();
-          } else if (event === 'tool') {
-            const round = liveRound(data.round);
-            const tool = {
-              id: data.id || uid('tool-'),
-              name: data.name,
-              label: data.label || '',
-              args: data.args || {},
-              rawArgs: data.rawArgs || '',
-              status: 'running',
-              ts: new Date().toISOString()
-            };
-            live.toolCalls.push(tool);
-            if (!round.toolIds.includes(tool.id)) round.toolIds.push(tool.id);
-            scheduleLiveRender();
-          } else if (event === 'tool_result') {
-            const tool = live.toolCalls.find((t) => t.id === data.id);
-            if (tool) {
-              tool.status = data.status || 'done';
-              tool.result = data.result || '';
-              tool.duration = data.duration;
-            }
-            scheduleLiveRender();
-          } else if (event === 'file') {
-            live.files = live.files || [];
-            if (data.path) {
-              const existing = live.files.find((file) => file.path === data.path);
-              if (existing) Object.assign(existing, data);
-              else live.files.push(data);
-            }
-            if (drawerOpen) loadFiles();
-            scheduleLiveRender();
-          } else if (event === 'warning') {
-            live.warnings = live.warnings || [];
-            live.warnings.push(data.message);
-            scheduleLiveRender();
-          } else if (event === 'usage') {
-            live.usage = data.usage;
-          } else if (event === 'plugin_suggest') {
-            if (state.settings?.notifications?.pluginRecommend === false) return;
-            if (!data?.id || recommendedPlugins.has(data.id)) return;
-            recommendedPlugins.add(data.id);
-            const setup = data.kind === 'mcp' ? '添加并配置' : '配置';
-            toast(`${data.name} 更适合当前任务，${setup}后即可直接调用。`, {
-              title: '推荐配置插件',
-              actionLabel: '去配置',
-              duration: 9000,
-              onAction: () => ctx.navigate(`#/plugins?focus=${encodeURIComponent(data.id)}`)
-            });
-          } else if (event === 'title') {
-            if (data.title && conversation.title !== data.title) {
-              conversation.title = data.title;
-              updateChatTopbar();
-              ctx.renameChat({ ...conversation, title: data.title });
-            }
-          } else if (event === 'error') {
-            streamError = data.message || '生成失败';
-            live.error = streamError;
-            scheduleLiveRender();
-          } else if (event === 'done') {
-            donePayload = data;
-          } else if (event === 'meta') {
-            conversation.providerId = data.provider?.id || conversation.providerId;
-            conversation.model = data.model || conversation.model;
-          }
-        }
-      });
-    } catch (err) {
-      if (err.name === 'AbortError' || controller.signal.aborted) {
-        // stopped by the user or by navigation
-      } else {
-        streamError = err.message || '网络错误';
-        if (live) {
-          live.error = streamError;
-          renderLive();
-        }
-        toast(streamError, { type: 'error' });
       }
+    });
+    unsubscribeRun?.();
+    unsubscribeRun = subscribeChatRun(conversation.id, onRunEvent);
+  }
+
+  function finishRun(donePayload) {
+    if (!donePayload?.message) {
+      finishEnded({ message: '连接意外中断，请重试。' });
+      return;
     }
-
-    if (destroyed) return;
-
-    if (donePayload?.message) {
-      procOpen.delete('live');
-      for (const key of [...reasonOpen.keys()]) {
-        if (String(key).startsWith('live:')) reasonOpen.delete(key);
-      }
+    if (donePayload.conversation?.deleted) {
+      ctx.navigate('#/');
+      return;
+    }
+    procOpen.delete('live');
+    for (const key of [...reasonOpen.keys()]) {
+      if (String(key).startsWith('live:')) reasonOpen.delete(key);
+    }
+    if (!conversation.messages.some((msg) => msg.id === donePayload.message.id)) {
       conversation.messages.push(donePayload.message);
-      conversation.title = donePayload.conversation?.title || conversation.title;
-      conversation.updatedAt = donePayload.conversation?.updatedAt || new Date().toISOString();
-      live = null;
-      liveEl = null;
-      streaming = false;
-      state.streaming = false;
-      composer.setStreaming(false);
-      updateChatTopbar();
-      renderMessages();
-      ctx.renameChat({ ...conversation, title: conversation.title });
-      ctx.refreshNotifications();
-      composer.focus();
-    } else if (userStopped) {
-      await finishStopped();
-    } else {
-      // connection ended without a done event
-      if (live) {
-        if (!live.error) live.error = streamError || '连接意外中断，请重试。';
-        renderLive();
-      }
-      streaming = false;
-      state.streaming = false;
-      composer.setStreaming(false);
-      updateChatTopbar();
-      await sleep(500);
-      await reloadConversation();
     }
+    conversation.title = donePayload.conversation?.title || conversation.title;
+    conversation.updatedAt = donePayload.conversation?.updatedAt || new Date().toISOString();
+    live = null;
+    liveEl = null;
+    streaming = false;
+    run = null;
+    state.streaming = false;
+    composer.setStreaming(false);
+    updateChatTopbar();
+    renderMessages();
+    ctx.renameChat({ ...conversation, title: conversation.title });
+    ctx.refreshNotifications();
+    composer.focus();
   }
 
   async function finishStopped() {
     streaming = false;
+    run = null;
     state.streaming = false;
     composer.setStreaming(false);
     updateChatTopbar();
@@ -555,14 +531,29 @@ export async function mountChat(ctx, id) {
     composer.focus();
   }
 
+  async function finishEnded(data = {}) {
+    if (live) {
+      if (!live.error) live.error = data.message || '连接意外中断，请重试。';
+      renderLive();
+    }
+    streaming = false;
+    run = null;
+    state.streaming = false;
+    composer.setStreaming(false);
+    updateChatTopbar();
+    await sleep(500);
+    await reloadConversation();
+  }
+
   function stopStreaming() {
-    if (!streaming || !controller) return;
-    userStopped = true;
-    try { controller.abort(); } catch { /* noop */ }
+    if (!streaming) return;
+    stopChatRun(conversation.id);
   }
 
   async function reloadConversation() {
     if (destroyed) return;
+    unsubscribeRun?.();
+    unsubscribeRun = null;
     procOpen.delete('live');
     for (const key of [...reasonOpen.keys()]) {
       if (String(key).startsWith('live:')) reasonOpen.delete(key);
@@ -576,7 +567,21 @@ export async function mountChat(ctx, id) {
       updateChatTopbar();
       renderMessages();
       ctx.renameChat(conversation);
+      const stillRunning = getChatRun(conversation.id);
+      if (stillRunning) {
+        run = stillRunning;
+        live = stillRunning.live;
+        streaming = true;
+        renderMessages();
+        composer.setStreaming(true);
+        updateChatTopbar();
+        unsubscribeRun = subscribeChatRun(conversation.id, onRunEvent);
+      }
     } catch (err) {
+      if (err.status === 404) {
+        if (state.route.name === 'chat' && state.route.params.id === conversation.id) ctx.navigate('#/');
+        return;
+      }
       toast(`刷新对话失败：${err.message}`, { type: 'error' });
     }
   }
@@ -643,6 +648,7 @@ export async function mountChat(ctx, id) {
                 danger: true
               });
               if (!ok) return;
+              stopChatRun(conversation.id);
               await api(`/api/conversations/${conversation.id}`, { method: 'DELETE' });
               ctx.refreshHistory();
               toast('对话已删除，工作区文件已保留', { type: 'success' });
@@ -708,13 +714,21 @@ export async function mountChat(ctx, id) {
         return;
       }
       list.innerHTML = data.items.map((file) => `
-        <button class="drawer-file" data-file-path="${esc(file.path)}">
+        <button class="drawer-file" data-file-path="${esc(file.path)}" data-file-name="${esc(file.name)}" data-file-size="${Number(file.size) || 0}">
           ${icon(/\.(png|jpe?g|webp|gif|svg)$/i.test(file.name) ? 'image' : /\.(md|txt)$/i.test(file.name) ? 'file' : 'code', 15)}
           <span class="path" title="${esc(file.path)}">${esc(file.path)}</span>
           <span class="size">${fmtBytes(file.size)}</span>
         </button>`).join('');
       list.querySelectorAll('[data-file-path]').forEach((btn) => {
-        btn.addEventListener('click', () => previewFile(btn.dataset.filePath));
+        btn.addEventListener('click', () => {
+          const file = {
+            path: btn.dataset.filePath,
+            name: btn.dataset.fileName,
+            size: Number(btn.dataset.fileSize) || 0
+          };
+          closeDrawer();
+          openFileViewer({ scope: conversation.id, ...file });
+        });
       });
     } catch (err) {
       list.innerHTML = `<div class="drawer-empty">${esc(err.message)}</div>`;
@@ -731,40 +745,6 @@ export async function mountChat(ctx, id) {
     drawerOpen = false;
   }
 
-  async function previewFile(filePath) {
-    const url = `/api/workspace-file?scope=${encodeURIComponent(conversation.id)}&path=${encodeURIComponent(filePath)}`;
-    if (/\.(png|jpe?g|webp|gif|svg)$/i.test(filePath)) {
-      openModal({
-        title: filePath,
-        wide: true,
-        body: `<div class="file-viewer"><img src="${esc(url)}" alt="${esc(filePath)}" /></div>`,
-        actions: [
-          { label: '下载', variant: 'outline', onClick: () => { window.open(`${url}&download=1`, '_blank'); } },
-          { label: '关闭', variant: 'primary' }
-        ]
-      });
-      return;
-    }
-    if (!/\.(md|txt|csv|json|js|mjs|ts|tsx|jsx|py|html|css|xml|yaml|yml|log|sql|sh|bat|ps1)$/i.test(filePath)) {
-      window.open(url, '_blank', 'noopener');
-      return;
-    }
-    try {
-      const data = await api(`/api/workspaces/${conversation.id}/file?path=${encodeURIComponent(filePath)}`);
-      openModal({
-        title: filePath,
-        wide: true,
-        body: `<div class="file-viewer"><pre>${esc(data.content)}</pre></div>`,
-        actions: [
-          { label: '下载', variant: 'outline', onClick: () => { window.open(`${url}&download=1`, '_blank'); } },
-          { label: '关闭', variant: 'primary' }
-        ]
-      });
-    } catch (err) {
-      toast(err.message, { type: 'error' });
-    }
-  }
-
   /* --------------------------- pending auto-send ------------------------- */
 
   if (state.pendingSend && state.pendingSend.conversationId === conversation.id) {
@@ -778,11 +758,13 @@ export async function mountChat(ctx, id) {
   return () => {
     destroyed = true;
     window.removeEventListener('cuti:chat-model-changed', onModelChanged);
-    try { controller?.abort(); } catch { /* noop */ }
+    unsubscribeRun?.();
+    // Do not abort the run here: generation continues in chat-runtime.js and
+    // the sidebar keeps showing its spinner until it finishes.
     composer.destroy();
     closeDrawer();
+    closeFileViewer({ immediate: true });
     if (state.currentConversation?.id === conversation.id) state.currentConversation = null;
-    state.streaming = false;
   };
 }
 
@@ -964,15 +946,85 @@ function toolStatusMeta(tool) {
   return { label: '完成', cls: 'done' };
 }
 
-function renderReasoningBlock(text, { key, isLive, open }) {
+function renderReasoningBlock(text, { key, open, running }) {
   return `<details class="reasoning-block" data-reason-detail="${esc(key)}" ${open ? 'open' : ''}>
     <summary class="reasoning-head">
       <span class="reasoning-chevron">${icon('chevron-down', 13)}</span>
       <span class="reasoning-title">思考链</span>
-      <span class="reasoning-state ${isLive ? 'running' : ''}">${isLive ? '<span class="proc-spinner"></span>推理中' : open ? '展开' : '已折叠'}</span>
+      <span class="reasoning-state ${running ? 'running' : ''}">${running ? '<span class="proc-spinner"></span>推理中' : open ? '展开' : '已折叠'}</span>
     </summary>
     <div class="reasoning-body">${esc(text)}</div>
   </details>`;
+}
+
+const WEB_SEARCH_TOOLS = new Set(['web_search', 'academic_search']);
+const WEB_READ_TOOLS = new Set(['read_webpage']);
+
+function webHost(url) {
+  try {
+    return new URL(String(url || '')).hostname.replace(/^www\./, '');
+  } catch {
+    return String(url || '');
+  }
+}
+
+function readPageTitle(tool) {
+  const match = String(tool.result || '').match(/^标题[:：]\s*(.+)$/m);
+  return match ? match[1].trim() : '';
+}
+
+function readPageUrl(tool) {
+  return String(tool.args?.url || (String(tool.result || '').match(/^URL[:：]\s*(\S+)$/m) || [])[1] || '');
+}
+
+function searchMeta(tool) {
+  const result = String(tool.result || '');
+  const count = (result.match(/共\s*(\d+)\s*条结果/) || [])[1];
+  const engine = (result.match(/^引擎[:：]\s*(.+)$/m) || [])[1];
+  return [engine, count ? `${count} 条结果` : ''].filter(Boolean).join(' · ');
+}
+
+function renderWebGroup(kind, tools) {
+  const running = tools.some((tool) => tool.status === 'running');
+  const errors = tools.filter((tool) => tool.status === 'error').length;
+  const label = kind === 'search'
+    ? `执行了 ${tools.length} 次搜索`
+    : `阅读了 ${tools.length} 个网页`;
+  const stateLabel = running ? '执行中' : errors ? `${errors} 个失败` : '完成';
+  const rows = tools.map((tool) => {
+    const isRead = kind === 'read';
+    const url = isRead ? readPageUrl(tool) : '';
+    const title = isRead
+      ? (readPageTitle(tool) || webHost(url) || '网页')
+      : `「${String(tool.args?.query || '').slice(0, 80) || '搜索'}」`;
+    const meta = isRead ? url : (searchMeta(tool) || String(tool.label || ''));
+    const safeHref = isRead && /^https?:\/\//i.test(url) ? url : '';
+    const statusIcon = tool.status === 'running'
+      ? '<span class="proc-spinner"></span>'
+      : tool.status === 'error'
+        ? icon('x', 12)
+        : icon('check', 12);
+    const titleHtml = safeHref
+      ? `<a class="web-group-link" href="${esc(safeHref)}" target="_blank" rel="noopener noreferrer">${esc(title)}</a>`
+      : `<span class="web-group-row-title">${esc(title)}</span>`;
+    return `<div class="web-group-row ${tool.status || ''}">
+      <span class="web-group-row-icon">${icon(toolIconName(tool.name), 13)}</span>
+      <span class="web-group-row-copy">${titleHtml}<span class="web-group-row-meta">${esc(meta)}</span></span>
+      <span class="web-group-row-status">${statusIcon}</span>
+    </div>`;
+  }).join('');
+  return `<div class="web-group ${running ? 'running' : ''} ${errors ? 'has-error' : ''}" tabindex="0">
+    <div class="web-group-head">
+      <span class="web-group-icon">${icon(kind === 'search' ? 'search' : 'globe', 14)}</span>
+      <span class="web-group-label">${label}</span>
+      <span class="web-group-state">${running ? '<span class="proc-spinner"></span>' : ''}${stateLabel}</span>
+      ${icon('chevron-down', 12)}
+    </div>
+    <div class="web-group-pop" role="tooltip">
+      <div class="web-group-pop-head">${label}</div>
+      <div class="web-group-rows">${rows}</div>
+    </div>
+  </div>`;
 }
 
 function renderProcess(msg, isLive, ui = {}) {
@@ -980,15 +1032,49 @@ function renderProcess(msg, isLive, ui = {}) {
   if (!rounds.length) return '';
   const tools = Array.isArray(msg.toolCalls) ? msg.toolCalls : [];
   const toolMap = new Map(tools.map((tool) => [tool.id, tool]));
+  const searchTools = tools.filter((tool) => WEB_SEARCH_TOOLS.has(tool.name));
+  const readTools = tools.filter((tool) => WEB_READ_TOOLS.has(tool.name));
+  const groupSearch = searchTools.length > 1;
+  const groupRead = readTools.length > 1;
+  const groupedIds = new Set([
+    ...(groupSearch ? searchTools.map((tool) => tool.id) : []),
+    ...(groupRead ? readTools.map((tool) => tool.id) : [])
+  ]);
+  let searchGroupAdded = false;
+  let readGroupAdded = false;
   const used = new Set();
   const items = [];
   const key = ui.key || msg.id || 'live';
+  const lastRoundIndex = rounds.length ? rounds[rounds.length - 1].index : null;
+
+  const pushWebGroup = (tool) => {
+    if (groupSearch && WEB_SEARCH_TOOLS.has(tool.name)) {
+      if (!searchGroupAdded) {
+        items.push('\u0005SEARCH_GROUP\u0005');
+        searchGroupAdded = true;
+      }
+      return true;
+    }
+    if (groupRead && WEB_READ_TOOLS.has(tool.name)) {
+      if (!readGroupAdded) {
+        items.push('\u0005READ_GROUP\u0005');
+        readGroupAdded = true;
+      }
+      return true;
+    }
+    return false;
+  };
+
   for (const round of rounds) {
     if (round.reasoning) {
       const reasoningKey = `${key}:reason:${round.index}`;
       const stored = ui.reasonOpen?.get(reasoningKey);
-      const open = stored !== undefined ? Boolean(stored) : Boolean(isLive);
-      items.push(renderReasoningBlock(round.reasoning, { key: reasoningKey, isLive, open }));
+      // Only the reasoning that is still being produced stays open. Once the
+      // model starts writing or calling tools, that reasoning auto-collapses,
+      // even while the rest of the reply is still streaming.
+      const running = Boolean(isLive && round.index === lastRoundIndex && !round.text && !round.toolIds.length);
+      const open = stored !== undefined ? Boolean(stored) : running;
+      items.push(renderReasoningBlock(round.reasoning, { key: reasoningKey, open, running }));
     }
     if (round.text && round.toolIds.length) {
       items.push(`<div class="proc-narration">${renderMarkdown(round.text)}</div>`);
@@ -997,14 +1083,22 @@ function renderProcess(msg, isLive, ui = {}) {
       const tool = toolMap.get(toolId);
       if (!tool) continue;
       used.add(toolId);
+      if (groupedIds.has(toolId) && pushWebGroup(tool)) continue;
       items.push(renderProcessStep(tool, ui));
     }
   }
   for (const tool of tools) {
     if (used.has(tool.id)) continue;
+    used.add(tool.id);
+    if (groupedIds.has(tool.id) && pushWebGroup(tool)) continue;
     items.push(renderProcessStep(tool, ui));
   }
   if (!items.length) return '';
+
+  let bodyHtml = items.join('');
+  bodyHtml = bodyHtml
+    .replace('\u0005SEARCH_GROUP\u0005', () => (groupSearch ? renderWebGroup('search', searchTools) : ''))
+    .replace('\u0005READ_GROUP\u0005', () => (groupRead ? renderWebGroup('read', readTools) : ''));
 
   const open = ui.procOpen?.has(key) ? ui.procOpen.get(key) : Boolean(isLive);
   const state = msg.error ? 'error' : isLive ? 'running' : msg.stopped ? 'stopped' : 'done';
@@ -1016,7 +1110,7 @@ function renderProcess(msg, isLive, ui = {}) {
       <span class="proc-title">${esc(title)}</span>
       <span class="proc-state ${state}">${state === 'running' ? '<span class="proc-spinner"></span>' : ''}${stateLabel}</span>
     </summary>
-    <div class="proc-body">${items.join('')}</div>
+    <div class="proc-body">${bodyHtml}</div>
   </details>`;
 }
 
@@ -1059,15 +1153,18 @@ function renderSentFiles(msg) {
     <div class="sent-files-list">${files.map((file) => {
       const url = convId ? `/api/workspace-file?scope=${encodeURIComponent(convId)}&path=${encodeURIComponent(file.path)}` : '';
       const isImage = /^image\//.test(file.mime || '') && !/svg/i.test(file.mime || '');
+      const label = file.title || file.name || file.path;
       return `<div class="sent-file">
-        ${isImage && url
-          ? `<button class="sent-file-thumb" data-open-file="${esc(file.path)}" aria-label="预览 ${esc(file.name)}"><img src="${esc(url)}" alt="" loading="lazy" /></button>`
-          : `<span class="sent-file-icon">${icon(isImage ? 'image' : 'file', 18)}</span>`}
-        <div class="sent-file-copy">
-          <button class="sent-file-name" data-open-file="${esc(file.path)}" title="${esc(file.path)}">${esc(file.title || file.name || file.path)}</button>
-          <span class="sent-file-meta">${esc(file.path)}${file.size ? ` · ${fmtBytes(file.size)}` : ''}</span>
-          ${file.note ? `<span class="sent-file-note">${esc(file.note)}</span>` : ''}
-        </div>
+        <button class="sent-file-main" data-open-file="${esc(file.path)}" data-file-name="${esc(label)}" data-file-size="${Number(file.size) || 0}" title="${esc(file.path)}" aria-label="预览 ${esc(label)}">
+          ${isImage && url
+            ? `<span class="sent-file-thumb"><img src="${esc(url)}" alt="" loading="lazy" /></span>`
+            : `<span class="sent-file-icon">${icon(isImage ? 'image' : 'file', 18)}</span>`}
+          <span class="sent-file-copy">
+            <span class="sent-file-name">${esc(label)}</span>
+            <span class="sent-file-meta">${esc(file.path)}${file.size ? ` · ${fmtBytes(file.size)}` : ''}</span>
+            ${file.note ? `<span class="sent-file-note">${esc(file.note)}</span>` : ''}
+          </span>
+        </button>
         ${url ? `<a class="icon-btn small" href="${esc(url)}&download=1" title="下载" aria-label="下载">${icon('download', 15)}</a>` : ''}
       </div>`;
     }).join('')}</div>

@@ -8,6 +8,7 @@ import { mountHome, mountChat } from './views/chat.js';
 import { mountCutiAI, mountTasks, mountPlugins, mountWorkbench } from './views/panels.js';
 import { mountPpt, mountResearch, mountDocs, mountDocsEditor, mountImages } from './views/studio.js';
 import { mountSettings } from './views/settings.js';
+import { activeChatIds, onActiveChatsChanged, stopChatRun } from './chat-runtime.js';
 
 const SECTION_NAMES = {
   home: '',
@@ -271,6 +272,7 @@ function renderHistory() {
   }
   let html = '';
   let lastGroup = '';
+  const running = new Set(activeChatIds());
   for (const conv of state.conversations) {
     const group = groupLabel(conv.updatedAt);
     if (group !== lastGroup) {
@@ -278,8 +280,10 @@ function renderHistory() {
       lastGroup = group;
     }
     const active = state.route.name === 'chat' && state.route.params.id === conv.id;
-    html += `<div class="history-item ${active ? 'active' : ''}" data-id="${esc(conv.id)}" role="button" tabindex="0" title="${esc(conv.title || '新对话')} · ${esc(fmtDate(conv.updatedAt))}">
+    const isRunning = running.has(conv.id);
+    html += `<div class="history-item ${active ? 'active' : ''} ${isRunning ? 'running' : ''}" data-id="${esc(conv.id)}" role="button" tabindex="0" title="${esc(conv.title || '新对话')} · ${esc(fmtDate(conv.updatedAt))}${isRunning ? ' · 正在生成' : ''}">
       <span class="title">${esc(conv.title || '新对话')}</span>
+      ${isRunning ? '<span class="history-spinner" title="正在生成" aria-label="正在生成"></span>' : ''}
       <button class="history-more" title="对话操作" aria-label="对话操作">${icon('more', 14)}</button>
     </div>`;
   }
@@ -401,6 +405,7 @@ async function openHistoryMenu(id) {
               danger: true
             });
             if (!ok) return;
+            stopChatRun(id);
             await api(`/api/conversations/${id}`, { method: 'DELETE' });
             await loadHistory(true);
             if (state.route.name === 'chat' && state.route.params.id === id) navigate('#/');
@@ -726,6 +731,13 @@ function bindGlobalEvents() {
 
   window.addEventListener('cuti:conversation-updated', () => loadHistory(true));
   window.addEventListener('cuti:settings-saved', () => renderSidebar());
+  onActiveChatsChanged((detail) => {
+    if (detail?.type === 'start' && detail.conversationId && !state.conversations.some((c) => c.id === detail.conversationId)) {
+      loadHistory(true);
+    } else {
+      renderHistory();
+    }
+  });
 }
 
 function navigate(hash) {

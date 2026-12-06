@@ -793,6 +793,32 @@ async function handleApi(req, res, url) {
     return;
   }
 
+  // Raw workspace route. Unlike /api/workspace-file this keeps directory
+  // structure in the URL, so HTML previews can load their relative CSS,
+  // scripts, images and fonts.
+  const rawMatch = pathname.match(/^\/api\/workspace-raw\/([^/]+)\/(.+)$/);
+  if (rawMatch && method === 'GET') {
+    const scope = decodeURIComponent(rawMatch[1]);
+    const rel = rawMatch[2].split('/').map((part) => decodeURIComponent(part)).join('/');
+    const workspaceDir = workspaceDirFor(scope);
+    const abs = resolveWithin(workspaceDir, rel);
+    if (!fs.existsSync(abs) || !fs.statSync(abs).isFile()) throw httpError(404, '文件不存在');
+    const stat = fs.statSync(abs);
+    if (stat.size > 50 * 1024 * 1024) throw httpError(413, '文件过大');
+    const download = searchParams.get('download') === '1';
+    const type = mimeType(abs);
+    res.writeHead(200, {
+      'content-type': type,
+      'content-length': stat.size,
+      'cache-control': 'no-store',
+      'x-content-type-options': 'nosniff',
+      ...(/^text\/html/i.test(type) ? { 'content-security-policy': 'sandbox allow-scripts allow-forms allow-modals allow-popups allow-downloads' } : {}),
+      ...(download ? { 'content-disposition': `attachment; filename="${path.basename(abs)}"` } : {})
+    });
+    fs.createReadStream(abs).pipe(res);
+    return;
+  }
+
   const wsMatch = pathname.match(/^\/api\/workspaces\/([^/]+)\/(info|files|file|mkdir|open)$/);
   if (wsMatch) {
     const scope = decodeURIComponent(wsMatch[1]);
