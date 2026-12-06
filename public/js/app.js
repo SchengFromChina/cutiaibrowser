@@ -92,45 +92,68 @@ function simpleSidebar() {
    sidebar
    -------------------------------------------------------------------------- */
 
+function navGroup(id, label, items) {
+  const open = navGroups()[id] !== false;
+  return `<div class="nav-group ${open ? '' : 'collapsed'}" data-group="${id}">
+    <button class="nav-group-label" type="button" data-group-toggle="${id}" aria-expanded="${open}">
+      <span>${label}</span>${icon('chevron-down', 13)}
+    </button>
+    <div class="nav-group-items">${items}</div>
+  </div>`;
+}
+
+function navGroups() {
+  try {
+    const raw = JSON.parse(localStorage.getItem('cuti-nav-groups') || '{}');
+    return raw && typeof raw === 'object' ? raw : {};
+  } catch { return {}; }
+}
+
 function renderSidebar() {
+  const collapsed = app.classList.contains('sidebar-collapsed');
   sidebarEl.innerHTML = `
     <div class="sidebar-head">
       <a class="brand" href="#/" title="Cuti 首页">
         <span class="brand-mark">C</span>
         <span class="brand-name">Cuti</span>
       </a>
-      <button class="icon-btn sidebar-toggle" id="sidebar-toggle" title="收起侧栏" aria-label="收起侧栏">${icon('collapse', 17)}</button>
+      <button class="icon-btn sidebar-toggle" id="sidebar-toggle" title="${collapsed ? '展开侧栏' : '收起侧栏'}" aria-label="${collapsed ? '展开侧栏' : '收起侧栏'}" aria-expanded="${!collapsed}">${icon(collapsed ? 'expand' : 'collapse', 16)}</button>
     </div>
     <div class="sidebar-new">
       <button class="btn-new" data-new-chat title="新建对话">
         ${icon('plus', 18)}<span class="label">新建对话</span>
       </button>
     </div>
-    <nav class="nav" aria-label="导航">
-      <div class="nav-group-label">工作</div>
-      <a class="nav-item" data-nav="cutiai" href="#/cutiai" title="CutiAI">${icon('sparkles', 18)}<span class="label">CutiAI</span></a>
-      <a class="nav-item" data-nav="tasks" href="#/tasks" title="任务">${icon('clock', 18)}<span class="label">任务</span></a>
-      <div class="nav-group-label">创作</div>
-      <a class="nav-item" data-nav="ppt" href="#/ppt" title="PPT">${icon('presentation', 18)}<span class="label">PPT</span></a>
-      <a class="nav-item" data-nav="research" href="#/research" title="深度研究">${icon('microscope', 18)}<span class="label">深度研究</span></a>
-      <a class="nav-item" data-nav="docs" href="#/docs" title="文档">${icon('file-text', 18)}<span class="label">文档</span></a>
-      <a class="nav-item" data-nav="images" href="#/images" title="图片生成">${icon('image', 18)}<span class="label">图片生成</span></a>
-      <div class="nav-group-label">能力</div>
-      <a class="nav-item" data-nav="plugins" href="#/plugins" title="插件">${icon('puzzle', 18)}<span class="label">插件</span></a>
-      <a class="nav-item" data-nav="workbench" href="#/workbench" title="工作台">${icon('grid', 18)}<span class="label">工作台</span></a>
-    </nav>
-    <div class="sidebar-history">
-      <div class="history-head">
-        <span class="history-label">历史</span>
-        <span class="history-count" id="history-count">${state.historyTotal}</span>
-      </div>
-      <div class="history-search">
-        <div class="search-wrap">${icon('search', 14)}<input id="history-search" type="search" placeholder="搜索对话" aria-label="搜索对话" /></div>
-      </div>
-      <div class="history-scroll" id="history-scroll">
-        <div id="history-list"></div>
-        <div class="history-loading hidden" id="history-loading"><span class="loading-square"></span>载入</div>
-        <div class="history-end hidden" id="history-end">已经到底</div>
+    <div class="sidebar-scroll" id="sidebar-scroll">
+      <nav class="nav" aria-label="导航">
+        ${navGroup('work', '工作', `
+          <a class="nav-item" data-nav="cutiai" href="#/cutiai" title="CutiAI">${icon('sparkles', 18)}<span class="label">CutiAI</span></a>
+          <a class="nav-item" data-nav="tasks" href="#/tasks" title="任务">${icon('clock', 18)}<span class="label">任务</span></a>
+        `)}
+        ${navGroup('create', '创作', `
+          <a class="nav-item" data-nav="ppt" href="#/ppt" title="PPT">${icon('presentation', 18)}<span class="label">PPT</span></a>
+          <a class="nav-item" data-nav="research" href="#/research" title="深度研究">${icon('microscope', 18)}<span class="label">深度研究</span></a>
+          <a class="nav-item" data-nav="docs" href="#/docs" title="文档">${icon('file-text', 18)}<span class="label">文档</span></a>
+          <a class="nav-item" data-nav="images" href="#/images" title="图片生成">${icon('image', 18)}<span class="label">图片生成</span></a>
+        `)}
+        ${navGroup('ability', '能力', `
+          <a class="nav-item" data-nav="plugins" href="#/plugins" title="插件">${icon('puzzle', 18)}<span class="label">插件</span></a>
+          <a class="nav-item" data-nav="workbench" href="#/workbench" title="工作台">${icon('grid', 18)}<span class="label">工作台</span></a>
+        `)}
+      </nav>
+      <div class="sidebar-history">
+        <div class="history-head">
+          <span class="history-label">历史</span>
+          <span class="history-count" id="history-count">${state.historyTotal}</span>
+        </div>
+        <div class="history-search">
+          <div class="search-wrap">${icon('search', 14)}<input id="history-search" type="search" placeholder="搜索对话" aria-label="搜索对话" /></div>
+        </div>
+        <div class="history-scroll" id="history-scroll">
+          <div id="history-list"></div>
+          <div class="history-loading hidden" id="history-loading"><span class="loading-square"></span>载入</div>
+          <div class="history-end hidden" id="history-end">已经到底</div>
+        </div>
       </div>
     </div>
     <div class="sidebar-foot">
@@ -146,11 +169,25 @@ function renderSidebar() {
       loadHistory(true);
     }, 220);
   });
-  document.getElementById('history-scroll')?.addEventListener('scroll', onHistoryScroll, { passive: true });
+  document.getElementById('sidebar-scroll')?.addEventListener('scroll', onSidebarScroll, { passive: true });
+  sidebarEl.querySelectorAll('[data-group-toggle]').forEach((btn) => {
+    btn.addEventListener('click', () => toggleNavGroup(btn.dataset.groupToggle));
+  });
   sidebarEl.querySelectorAll('[data-new-chat]').forEach((el) => el.addEventListener('click', newChat));
   sidebarEl.addEventListener('click', onSidebarClick);
   renderHistory();
   updateSidebarActive();
+}
+
+function toggleNavGroup(id) {
+  const group = sidebarEl.querySelector(`.nav-group[data-group="${CSS.escape(id)}"]`);
+  if (!group) return;
+  const open = group.classList.contains('collapsed');
+  group.classList.toggle('collapsed', !open);
+  group.querySelector('[data-group-toggle]')?.setAttribute('aria-expanded', String(open));
+  const saved = navGroups();
+  saved[id] = open;
+  try { localStorage.setItem('cuti-nav-groups', JSON.stringify(saved)); } catch { /* noop */ }
 }
 
 function onSidebarClick(event) {
@@ -172,14 +209,19 @@ function onSidebarClick(event) {
 function toggleSidebar() {
   const collapsed = !app.classList.contains('sidebar-collapsed');
   app.classList.toggle('sidebar-collapsed', collapsed);
-  const toggle = document.getElementById('sidebar-toggle');
-  if (toggle) {
-    toggle.innerHTML = icon(collapsed ? 'expand' : 'collapse', 18);
-    toggle.title = collapsed ? '展开工作栏' : '收起工作栏';
-    toggle.setAttribute('aria-label', toggle.title);
-  }
+  syncSidebarToggle();
   state.settings.ui = { ...(state.settings.ui || {}), sidebarCollapsed: collapsed };
   api('/api/settings', { method: 'PUT', body: { ui: { sidebarCollapsed: collapsed } } }).catch(() => {});
+}
+
+function syncSidebarToggle() {
+  const collapsed = app.classList.contains('sidebar-collapsed');
+  const toggle = document.getElementById('sidebar-toggle');
+  if (!toggle) return;
+  toggle.innerHTML = icon(collapsed ? 'expand' : 'collapse', 16);
+  toggle.title = collapsed ? '展开侧栏' : '收起侧栏';
+  toggle.setAttribute('aria-label', toggle.title);
+  toggle.setAttribute('aria-expanded', String(!collapsed));
 }
 
 function toggleMore() {
@@ -287,8 +329,8 @@ async function loadHistory(reset = false) {
   }
 }
 
-function onHistoryScroll() {
-  const el = document.getElementById('history-scroll');
+function onSidebarScroll() {
+  const el = document.getElementById('sidebar-scroll');
   if (!el || !state.historyHasMore) return;
   if (el.scrollTop + el.clientHeight >= el.scrollHeight - 120) loadHistory(false);
 }
