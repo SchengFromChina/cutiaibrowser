@@ -18,7 +18,7 @@ export async function mountSettings(ctx) {
   let testBusy = false;
   let observer = null;
   let fallbackBing = settings.search?.fallbackBing !== false;
-  const initialSearchProvider = settings.search?.provider || 'duckduckgo';
+  const initialSearchProvider = settings.search?.provider || 'auto';
 
   ctx.view.innerHTML = `<div class="page">
     <div class="page-head">
@@ -59,8 +59,12 @@ export async function mountSettings(ctx) {
             <div class="form-grid">
               <label class="field"><span class="field-label">搜索提供方</span>
                 <select class="input" id="search-provider">
-                  <option value="duckduckgo" ${initialSearchProvider === 'duckduckgo' ? 'selected' : ''}>DuckDuckGo</option>
-                  <option value="bing" ${initialSearchProvider === 'bing' ? 'selected' : ''}>Bing（国内推荐）</option>
+                  <option value="auto" ${initialSearchProvider === 'auto' ? 'selected' : ''}>自动（中文优先，Bing 兜底）</option>
+                  <option value="sogou" ${initialSearchProvider === 'sogou' ? 'selected' : ''}>搜狗（国内推荐）</option>
+                  <option value="360" ${initialSearchProvider === '360' ? 'selected' : ''}>360 搜索（国内）</option>
+                  <option value="baidu" ${initialSearchProvider === 'baidu' ? 'selected' : ''}>百度（国内，可能触发验证）</option>
+                  <option value="bing" ${initialSearchProvider === 'bing' ? 'selected' : ''}>Bing（国内/国际）</option>
+                  <option value="duckduckgo" ${initialSearchProvider === 'duckduckgo' ? 'selected' : ''}>DuckDuckGo（需代理）</option>
                   <option value="searxng" ${initialSearchProvider === 'searxng' ? 'selected' : ''}>SearXNG（自建）</option>
                 </select>
               </label>
@@ -71,12 +75,12 @@ export async function mountSettings(ctx) {
             </div>
             <div class="toggle-row mt-16">
               <div class="toggle-copy">
-                <div class="toggle-title">主搜索不可用时自动切换 Bing</div>
-                <div class="toggle-desc">DuckDuckGo 或 SearXNG 连接失败、无结果时，自动再用 Bing 检索一次。国内网络建议保持开启。</div>
+                <div class="toggle-title">主搜索无结果时自动切换其他引擎</div>
+                <div class="toggle-desc">默认优先搜狗、360、百度，最后用 Bing 兜底。国内网络建议保持开启。</div>
               </div>
               <button class="switch ${fallbackBing ? 'on' : ''}" id="search-fallback-bing" role="switch" aria-checked="${fallbackBing}"></button>
             </div>
-            <p class="mini mt-8">Bing 与 DuckDuckGo 无需额外配置；SearXNG 需填写可用地址。start.bat 会自动探测系统代理或本机 7890 等端口并注入 HTTPS_PROXY（手动设置的环境变量优先）；使用 TUN 模式时无需任何配置。</p>
+            <p class="mini mt-8">搜狗、360、百度、Bing 无需额外配置；DuckDuckGo 通常需要代理；SearXNG 需填写可用地址。start.bat 会自动探测系统代理或本机 7890 等端口并注入 HTTPS_PROXY（手动设置的环境变量优先）；使用 TUN 模式时无需任何配置。</p>
           </div>
         </section>
 
