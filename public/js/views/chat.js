@@ -341,11 +341,6 @@ export async function mountChat(ctx, id) {
       ts: new Date().toISOString()
     };
     conversation.messages.push(userMessage);
-    if (!conversation.title || conversation.title === '新对话') {
-      conversation.title = message.length > 26 ? `${message.slice(0, 26)}…` : message;
-      updateChatTopbar();
-      ctx.renameChat(conversation);
-    }
     live = {
       id: 'live',
       role: 'assistant',
@@ -450,6 +445,12 @@ export async function mountChat(ctx, id) {
             scheduleLiveRender();
           } else if (event === 'usage') {
             live.usage = data.usage;
+          } else if (event === 'title') {
+            if (data.title && conversation.title !== data.title) {
+              conversation.title = data.title;
+              updateChatTopbar();
+              ctx.renameChat({ ...conversation, title: data.title });
+            }
           } else if (event === 'error') {
             streamError = data.message || '生成失败';
             live.error = streamError;
@@ -877,7 +878,7 @@ const TOOL_ICONS = {
   write_file: 'fileplus',
   edit_file: 'pen',
   send_file: 'paperclip',
-  run_python: 'terminal',
+  run_command: 'terminal',
   web_search: 'search',
   read_webpage: 'globe',
   academic_search: 'library',
@@ -898,7 +899,10 @@ function toolFallbackLabel(tool) {
   if (name === 'write_file') return `写入文件 ${file}`;
   if (name === 'edit_file') return `编辑文件 ${file}`;
   if (name === 'send_file') return `发送文件 ${file}`;
-  if (name === 'run_python') return '运行 Python 代码';
+  if (name === 'run_command') {
+    const command = String(args.command || '').split(/\r?\n/).find((line) => line.trim()) || '';
+    return command ? `运行命令 ${command.trim().slice(0, 34)}` : '运行命令';
+  }
   if (name === 'web_search') return `搜索「${String(args.query || '').slice(0, 34)}」`;
   if (name === 'read_webpage') return '阅读网页';
   if (name === 'academic_search') return '检索学术文献';

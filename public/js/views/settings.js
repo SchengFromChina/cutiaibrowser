@@ -39,6 +39,7 @@ export async function mountSettings(ctx) {
       <nav class="settings-nav" aria-label="设置分区">
         <button class="active" data-goto="settings-api">API</button>
         <button data-goto="settings-workspace">工作区</button>
+        <button data-goto="settings-interface">界面</button>
         <button data-goto="settings-notifications">通知</button>
         <button data-goto="settings-context">上下文</button>
         <button data-goto="settings-about">关于</button>
@@ -78,8 +79,20 @@ export async function mountSettings(ctx) {
             <span class="mini" id="workspace-hint">${esc(state.bootstrap?.paths?.workspaceRoot || '')}</span>
           </div>
           <div class="form-grid mt-24">
-            <label class="field"><span class="field-label">Python 解释器</span><input class="input input-code" id="python-path" value="${esc(settings.pythonPath || 'python')}" placeholder="python" /></label>
+            <label class="field"><span class="field-label">Python 命令</span><input class="input input-code" id="python-path" value="${esc(settings.pythonPath || 'python')}" placeholder="python" /></label>
             <label class="field"><span class="field-label">数据目录</span><input class="input input-code" value="${esc(state.bootstrap?.paths?.data || '')}" disabled /></label>
+          </div>
+          <p class="mini mt-8">命令执行工具默认优先使用这里的 Python；需要其他语言时直接运行对应命令。</p>
+        </section>
+
+        <section class="settings-section" id="settings-interface">
+          <div class="settings-section-head"><div><h2>界面</h2></div></div>
+          <div class="toggle-row">
+            <div class="toggle-copy">
+              <div class="toggle-title">「工作」分组可折叠</div>
+              <div class="toggle-desc">关闭时侧边栏「工作」始终展开；开启后可点击分组标题折叠。「创作」分组默认折叠。</div>
+            </div>
+            <button class="switch ${settings.ui?.workGroupCollapsible ? 'on' : ''}" id="ui-work-collapsible" role="switch" aria-checked="${Boolean(settings.ui?.workGroupCollapsible)}"></button>
           </div>
         </section>
 
@@ -123,7 +136,7 @@ export async function mountSettings(ctx) {
         <section class="settings-section" id="settings-about">
           <div class="settings-section-head"><div><h2>关于</h2></div></div>
           <div class="settings-about">
-            <div class="about-cell"><div class="about-label">版本</div><div class="about-value">${esc(state.bootstrap?.version || '1.0.0')}</div></div>
+            <div class="about-cell"><div class="about-label">版本</div><div class="about-value">${esc(state.bootstrap?.version || '1.1.0')}</div></div>
             <div class="about-cell"><div class="about-label">平台</div><div class="about-value">${esc(state.bootstrap?.platform || '')}</div></div>
             <div class="about-cell"><div class="about-label">数据</div><div class="about-value">${esc(state.bootstrap?.paths?.data || '')}</div></div>
             <div class="about-cell"><div class="about-label">工作区</div><div class="about-value">${esc(state.bootstrap?.paths?.workspaceRoot || '')}</div></div>
@@ -207,6 +220,16 @@ export async function mountSettings(ctx) {
     dirty = true;
     updateDirty();
   }));
+
+  document.getElementById('ui-work-collapsible')?.addEventListener('click', (event) => {
+    const btn = event.currentTarget;
+    settings.ui = settings.ui || {};
+    settings.ui.workGroupCollapsible = !settings.ui.workGroupCollapsible;
+    btn.classList.toggle('on', settings.ui.workGroupCollapsible);
+    btn.setAttribute('aria-checked', String(settings.ui.workGroupCollapsible));
+    dirty = true;
+    updateDirty();
+  });
 
   document.getElementById('request-notification')?.addEventListener('click', async () => {
     if (!('Notification' in window)) { toast('当前浏览器不支持桌面通知', { type: 'error' }); return; }
@@ -468,6 +491,9 @@ export async function mountSettings(ctx) {
           apiKey: document.getElementById('search-key').value.trim() || settings.search?.apiKey || ''
         },
         notifications: settings.notifications,
+        ui: {
+          workGroupCollapsible: Boolean(settings.ui?.workGroupCollapsible)
+        },
         context: {
           maxHistory: clamp(Number(document.getElementById('context-history').value) || 40, 6, 100),
           maxToolRounds: clamp(Number(document.getElementById('context-tools').value) || 12, 1, 20),
@@ -491,6 +517,7 @@ export async function mountSettings(ctx) {
       document.getElementById('notification-permission').textContent = notificationPermissionText();
       dirty = false;
       updateDirty();
+      window.dispatchEvent(new CustomEvent('cuti:settings-saved'));
       toast('设置已保存', { type: 'success' });
       return true;
     } catch (err) {

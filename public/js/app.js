@@ -92,12 +92,17 @@ function simpleSidebar() {
    sidebar
    -------------------------------------------------------------------------- */
 
-function navGroup(id, label, items) {
-  const open = navGroups()[id] !== false;
-  return `<div class="nav-group ${open ? '' : 'collapsed'}" data-group="${id}">
-    <button class="nav-group-label" type="button" data-group-toggle="${id}" aria-expanded="${open}">
+function navGroup(id, label, items, options = {}) {
+  const { collapsible = true, defaultOpen = true } = options;
+  const stored = navGroups()[id];
+  const open = collapsible ? (stored === undefined ? defaultOpen : stored !== false) : true;
+  const labelHtml = collapsible
+    ? `<button class="nav-group-label" type="button" data-group-toggle="${id}" aria-expanded="${open}">
       <span>${label}</span>${icon('chevron-down', 13)}
-    </button>
+    </button>`
+    : `<div class="nav-group-label static"><span>${label}</span></div>`;
+  return `<div class="nav-group ${open ? '' : 'collapsed'}" data-group="${id}" data-collapsible="${collapsible}">
+    ${labelHtml}
     <div class="nav-group-items">${items}</div>
   </div>`;
 }
@@ -111,6 +116,7 @@ function navGroups() {
 
 function renderSidebar() {
   const collapsed = app.classList.contains('sidebar-collapsed');
+  const workCollapsible = Boolean(state.settings?.ui?.workGroupCollapsible);
   sidebarEl.innerHTML = `
     <div class="sidebar-head">
       <a class="brand" href="#/" title="Cuti 首页">
@@ -129,17 +135,15 @@ function renderSidebar() {
         ${navGroup('work', '工作', `
           <a class="nav-item" data-nav="cutiai" href="#/cutiai" title="CutiAI">${icon('sparkles', 18)}<span class="label">CutiAI</span></a>
           <a class="nav-item" data-nav="tasks" href="#/tasks" title="任务">${icon('clock', 18)}<span class="label">任务</span></a>
-        `)}
+          <a class="nav-item" data-nav="plugins" href="#/plugins" title="插件">${icon('puzzle', 18)}<span class="label">插件</span></a>
+          <a class="nav-item" data-nav="workbench" href="#/workbench" title="工作台">${icon('grid', 18)}<span class="label">工作台</span></a>
+        `, { collapsible: workCollapsible })}
         ${navGroup('create', '创作', `
           <a class="nav-item" data-nav="ppt" href="#/ppt" title="PPT">${icon('presentation', 18)}<span class="label">PPT</span></a>
           <a class="nav-item" data-nav="research" href="#/research" title="深度研究">${icon('microscope', 18)}<span class="label">深度研究</span></a>
           <a class="nav-item" data-nav="docs" href="#/docs" title="文档">${icon('file-text', 18)}<span class="label">文档</span></a>
           <a class="nav-item" data-nav="images" href="#/images" title="图片生成">${icon('image', 18)}<span class="label">图片生成</span></a>
-        `)}
-        ${navGroup('ability', '能力', `
-          <a class="nav-item" data-nav="plugins" href="#/plugins" title="插件">${icon('puzzle', 18)}<span class="label">插件</span></a>
-          <a class="nav-item" data-nav="workbench" href="#/workbench" title="工作台">${icon('grid', 18)}<span class="label">工作台</span></a>
-        `)}
+        `, { defaultOpen: false })}
       </nav>
       <div class="sidebar-history">
         <div class="history-head">
@@ -158,7 +162,7 @@ function renderSidebar() {
     </div>
     <div class="sidebar-foot">
       <a class="nav-item" data-nav="settings" href="#/settings" title="设置">${icon('settings', 18)}<span class="label">设置</span></a>
-      <span class="sidebar-meta">v${esc(state.bootstrap?.version || '1.0.0')}</span>
+      <span class="sidebar-meta">v${esc(state.bootstrap?.version || '1.1.0')}</span>
     </div>`;
 
   document.getElementById('sidebar-toggle')?.addEventListener('click', toggleSidebar);
@@ -182,6 +186,7 @@ function renderSidebar() {
 function toggleNavGroup(id) {
   const group = sidebarEl.querySelector(`.nav-group[data-group="${CSS.escape(id)}"]`);
   if (!group) return;
+  if (group.dataset.collapsible === 'false') return;
   const open = group.classList.contains('collapsed');
   group.classList.toggle('collapsed', !open);
   group.querySelector('[data-group-toggle]')?.setAttribute('aria-expanded', String(open));
@@ -720,6 +725,7 @@ function bindGlobalEvents() {
   });
 
   window.addEventListener('cuti:conversation-updated', () => loadHistory(true));
+  window.addEventListener('cuti:settings-saved', () => renderSidebar());
 }
 
 function navigate(hash) {

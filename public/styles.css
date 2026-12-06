@@ -188,6 +188,8 @@ svg { flex-shrink: 0; }
 }
 .nav-group-label .icon { flex-shrink: 0; color: var(--muted-2); transition: transform 160ms; }
 .nav-group-label:hover { color: var(--muted); }
+.nav-group-label.static { cursor: default; }
+.nav-group-label.static:hover { color: var(--muted-2); }
 .nav-group.collapsed .nav-group-label .icon { transform: rotate(-90deg); }
 .nav-group.collapsed .nav-group-items { display: none; }
 .nav-item {
