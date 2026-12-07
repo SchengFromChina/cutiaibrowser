@@ -16,7 +16,7 @@
 环境要求：
 
 - Node.js **20 或更高**（推荐 22/24）
-- Python 3（推荐；命令执行工具默认优先使用 Python，PowerShell / Java / Node 等按需安装）
+- Python 3（推荐；命令执行工具默认优先使用 Python，PowerShell / Java / Node 等按需安装；PPT Master 需要 Python 3.10–3.14）
 - Windows / macOS / Linux
 
 ```powershell
@@ -156,6 +156,21 @@ $env:PORT="3211"; npm start
 
 - 点击图片可放大、下载。
 
+### 办公工具：OfficeCLI 与 PPT Master
+
+插件页「效率与办公」内置两个来自 GitHub 的开源工具：
+
+- **OfficeCLI**（`iOfficeAI/OfficeCLI`）：单文件 Office CLI，可创建、读取、修改、校验 `.docx` / `.xlsx` / `.pptx`，支持 JSON 输出、元素路径、模板合并和 HTML/PNG 渲染，不需要安装 Microsoft Office。
+- **PPT Master**（`hugohe3/ppt-master`）：把文档、资料或主题转换成可编辑的原生 `.pptx`，保留 PowerPoint 原生形状、图表、动画与讲稿，也支持模板提取和原生 PPTX 编辑。
+
+使用方式：
+
+- **PPT 模式 / 文档模式**：两个工具直接提供给 AI，不需要搜索插件；PPT 任务优先用 `ppt_master` 生成原生 PPTX，Word / Excel / 文件校对用 `officecli`。
+- **普通对话**：AI 通过 `search_plugins` 搜索到这两个插件，再按需 `call_plugin` 装载使用。
+- 两个工具都安装到本机 `data/tools/`，不写入系统 PATH。第一次执行时自动下载官方 Release 并安装依赖（OfficeCLI 约 34 MB；PPT Master 约 22 MB 技能包 + Python 依赖）。如果本机装了 `uv`，PPT Master 依赖会优先用 `uv` 安装，速度更快。
+- 网络受限时可以用 `CUTI_OFFICECLI_URL` 指定 OfficeCLI 二进制下载地址，或用 `CUTI_PPT_MASTER_ZIP` 指定本地技能包 ZIP；依赖下载慢时可用 `CUTI_PIP_INDEX` 指向 PyPI 镜像。
+- 更新时让 AI 调用对应工具的 `update` 动作即可，会重新下载官方 Release，不依赖 git。
+
 ---
 
 ## 工作区结构
@@ -189,7 +204,8 @@ data/
 ├─ conversations.json   # 对话索引（用于无限滚动）
 ├─ conversations/       # 每个对话的消息
 ├─ decks/               # PPT 服务副本
-└─ research/            # 研究报告服务副本
+├─ research/            # 研究报告服务副本
+└─ tools/               # 按需安装的 OfficeCLI / ppt-master
 ```
 
 删除对话只会删除聊天记录，**不会删除工作区文件**。
@@ -206,6 +222,10 @@ data/
 | `CUTI_DATA_DIR` | 覆盖 data 目录 | `./data` |
 | `CUTI_WORKSPACE_ROOT` | 首次启动的默认工作区根目录 | `./workspaces` |
 | `CUTI_LOG` | 设为 `1` 打印 API 访问日志 | — |
+| `CUTI_OFFICECLI_URL` | 覆盖 OfficeCLI 二进制下载地址（离线/镜像） | 官方 GitHub Release |
+| `CUTI_OFFICECLI_BIN` | 用本地已有的 OfficeCLI 二进制安装 | — |
+| `CUTI_PPT_MASTER_ZIP` | 用本地 `ppt-master-skill-*.zip` 安装 | 官方 GitHub Release |
+| `CUTI_PIP_INDEX` | 覆盖 ppt-master 依赖的 PyPI 镜像 | — |
 
 ---
 
@@ -236,6 +256,7 @@ lib/
   skill-catalog.js        # 7 大板块技能目录
   plugin-catalog.js       # 合并目录、密钥状态、工作台预设
   plugin-runtime.js       # search_plugins / use_skill / call_plugin 与 API 适配器
+  office-tools.js         # OfficeCLI 与 PPT Master 的按需安装和运行
   image.js                # 图片生成
   studio.js               # PPT、深度研究、Deck HTML 渲染
   scheduler.js            # 定时任务
@@ -275,6 +296,7 @@ workspaces/               # 运行时生成
 - 本地 mock OpenAI 兼容服务的流式对话、工具调用、usage、PPT JSON 生成、图片 b64 保存。
 - MCP stdio 握手、工具列表与工具调用。
 - PPT 生成与 iframe 预览、深度研究报告、文档新建/编辑/自动保存、图片生成、附件上传、工作区文件预览。
+- OfficeCLI 实际创建并校验 `.pptx` / `.docx`；ppt-master 技能包安装、完整性检查、项目初始化与脚本运行。
 - 桌面 / 移动端关键页面截图检查。
 
 未在当前环境验证（因为环境无法访问外网或没有真实 Key）：

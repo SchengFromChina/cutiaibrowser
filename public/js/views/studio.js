@@ -19,7 +19,7 @@ const MODES = {
     icon: 'presentation',
     title: '做一份演示',
     placeholder: '描述主题、听众与页数',
-    pluginIds: modePlugins(['web-search', 'files', 'image-gen', 'ppt-storyline', 'ppt-design', 'ppt-outline', 'ppt-data-story', 'ppt-speaker-notes']),
+    pluginIds: modePlugins(['web-search', 'files', 'image-gen', 'officecli', 'ppt-master', 'ppt-storyline', 'ppt-design', 'ppt-outline', 'ppt-data-story', 'ppt-speaker-notes']),
     suggestions: [
       { label: '产品发布', prompt: '做一份 8 页的产品发布演示：从用户痛点出发，给出解决方案、关键数据和行动号召。' },
       { label: '项目复盘', prompt: '做一份 10 页的项目复盘：目标、结果、偏差原因、经验与下一步。' },
@@ -45,7 +45,7 @@ const MODES = {
     icon: 'file-text',
     title: '写一份文档',
     placeholder: '描述文档主题、读者与篇幅',
-    pluginIds: modePlugins(['files', 'code-interpreter', 'doc-editor', 'longform-writer', 'summarizer', 'translation']),
+    pluginIds: modePlugins(['files', 'code-interpreter', 'officecli', 'ppt-master', 'doc-editor', 'longform-writer', 'summarizer', 'translation']),
     suggestions: [
       { label: '产品需求', prompt: '写一份产品需求文档：问题、目标、用户故事、范围、验收标准与风险。' },
       { label: '技术方案', prompt: '写一份技术方案：约束、架构、接口、数据模型、失败模式与验证计划。' },
@@ -69,7 +69,7 @@ const MODES = {
 };
 
 async function mountModeHome(ctx, key) {
-  const mode = MODES[key];
+  const mode = { ...MODES[key], mode: key };
   ctx.setTopbar({
     left: '',
     actions: key === 'docs'

@@ -199,6 +199,7 @@ async function handleApi(req, res, url) {
       title: body.title || '',
       providerId: body.providerId,
       model: body.model,
+      mode: body.mode,
       pluginIds: body.pluginIds
     });
     sendJson(res, 201, { conversation });

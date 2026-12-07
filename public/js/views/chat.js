@@ -63,6 +63,7 @@ export async function mountHome(ctx, mode = null) {
             title: '',
             providerId: composer.providerId,
             model: composer.model,
+            mode: mode?.mode || '',
             pluginIds: composer.getPluginIds()
           }
         });
@@ -904,7 +905,9 @@ const TOOL_ICONS = {
   read_webpage: 'globe',
   academic_search: 'library',
   generate_image: 'image',
-  save_memory: 'brain'
+  save_memory: 'brain',
+  officecli: 'file-text',
+  ppt_master: 'presentation'
 };
 
 function toolIconName(name) {
