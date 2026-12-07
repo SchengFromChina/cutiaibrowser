@@ -1,6 +1,6 @@
 {
   "name": "cuti-ai-browser",
-  "version": "1.2.0",
+  "version": "1.2.1",
   "private": true,
   "type": "module",
   "description": "CutiAIBrowser — 一个兼容任意 AI API 的本地网页工作台",
