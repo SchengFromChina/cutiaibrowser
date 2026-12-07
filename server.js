@@ -31,7 +31,108 @@ import { startScheduler, runTask } from './lib/scheduler.js';
 
 const PORT = Number(process.env.PORT) || 3210;
 const HOST = process.env.HOST || '127.0.0.1';
-const activeChats = new Set();
+// 生成任务属于服务进程，而不是某一条 HTTP 连接。网页关闭只会移除 SSE 订阅，
+// runChat 继续执行并把最终消息写回对话；重新打开网页时可以接着回放事件流。
+const chatRuns = new Map();
+const CHAT_RUN_TTL_MS = 5 * 60 * 1000;
+
+function runningChatIds() {
+  return [...chatRuns.values()]
+    .filter((run) => run.status === 'running')
+    .map((run) => run.conversationId);
+}
+
+function createChatRun({ conversation, body }) {
+  const run = {
+    id: conversation.id,
+    conversationId: conversation.id,
+    conversation,
+    body,
+    controller: new AbortController(),
+    events: [],
+    seq: 0,
+    subscribers: new Set(),
+    status: 'running',
+    userStopped: false,
+    startedAt: Date.now(),
+    finishedAt: 0
+  };
+  chatRuns.set(run.id, run);
+  return run;
+}
+
+function pushChatEvent(run, event, data) {
+  const item = { seq: run.seq += 1, event, data };
+  run.events.push(item);
+  for (const sub of [...run.subscribers]) {
+    try { sub.send(event, data); } catch { run.subscribers.delete(sub); }
+  }
+}
+
+function attachChatRun(res, run) {
+  const sse = new SSE(res);
+  const sub = {
+    send: (event, data) => sse.send(event, data),
+    end: () => sse.end()
+  };
+  for (const item of run.events) sse.send(item.event, item.data);
+  if (run.status === 'running') {
+    run.subscribers.add(sub);
+    res.on('close', () => run.subscribers.delete(sub));
+  } else {
+    sse.end();
+  }
+  return sub;
+}
+
+async function executeChatRun(run) {
+  const { conversation, body } = run;
+  pushChatEvent(run, 'start', {
+    conversationId: conversation.id,
+    workspaceDir: conversation.workspaceDir,
+    title: conversation.title
+  });
+  try {
+    await runChat({
+      conversation,
+      userText: body.message,
+      attachments: body.attachments || [],
+      pluginIds: body.pluginIds,
+      providerId: body.providerId,
+      model: body.model,
+      thinkingLevel: body.thinkingLevel,
+      emit: (event, payload) => pushChatEvent(run, event, payload),
+      signal: run.controller.signal
+    });
+    run.status = run.controller.signal.aborted ? 'stopped' : 'done';
+  } catch (err) {
+    run.status = run.controller.signal.aborted ? 'stopped' : 'error';
+    if (!run.controller.signal.aborted) {
+      pushChatEvent(run, 'error', { message: err.message || '生成失败' });
+      pushChatEvent(run, 'ended', { message: err.message || '生成失败' });
+    }
+  } finally {
+    run.finishedAt = Date.now();
+    for (const sub of [...run.subscribers]) {
+      try { sub.end(); } catch { /* noop */ }
+    }
+    run.subscribers.clear();
+    const timer = setTimeout(() => {
+      if (chatRuns.get(run.id) === run) chatRuns.delete(run.id);
+    }, CHAT_RUN_TTL_MS);
+    if (typeof timer.unref === 'function') timer.unref();
+  }
+}
+
+function stopChatRunById(id) {
+  const run = chatRuns.get(String(id || ''));
+  if (!run) return false;
+  run.userStopped = true;
+  if (run.status === 'running') {
+    try { run.controller.abort(); } catch { /* noop */ }
+  }
+  return true;
+}
 
 ensureDirs();
 
@@ -130,6 +231,7 @@ async function handleApi(req, res, url) {
       plugins,
       workbench: workbenchPayload(),
       conversations,
+      activeChats: runningChatIds(),
       notifications: {
         items: notifications.items.slice(0, 50),
         unread: notifications.items.filter((n) => !n.read).length,
@@ -227,6 +329,8 @@ async function handleApi(req, res, url) {
       return;
     }
     if (method === 'DELETE') {
+      // 删除对话前先停掉后台任务，避免它继续消耗 API 额度。
+      stopChatRunById(id);
       const ok = deleteConversation(id);
       if (!ok) throw httpError(404, '对话不存在');
       sendJson(res, 200, { ok: true, note: '工作区文件已保留在磁盘上' });
@@ -250,36 +354,45 @@ async function handleApi(req, res, url) {
     const conversation = getConversation(body.conversationId);
     if (!conversation) throw httpError(404, '对话不存在');
     if (!body.message || !String(body.message).trim()) throw httpError(400, '消息不能为空');
-    if (activeChats.has(conversation.id)) throw httpError(409, '该对话正在生成中，请等待或停止当前回复');
-    activeChats.add(conversation.id);
-    const sse = new SSE(res);
-    const controller = new AbortController();
-    let finished = false;
-    res.on('close', () => { if (!finished) controller.abort(); });
-    try {
-      sse.send('start', {
-        conversationId: conversation.id,
-        workspaceDir: conversation.workspaceDir,
-        title: conversation.title
-      });
-      await runChat({
-        conversation,
-        userText: body.message,
-        attachments: body.attachments || [],
-        pluginIds: body.pluginIds,
-        providerId: body.providerId,
-        model: body.model,
-        thinkingLevel: body.thinkingLevel,
-        emit: (event, payload) => sse.send(event, payload),
-        signal: controller.signal
-      });
-    } catch (err) {
-      if (!controller.signal.aborted) sse.send('error', { message: err.message || '生成失败' });
-    } finally {
-      finished = true;
-      activeChats.delete(conversation.id);
+    const existing = chatRuns.get(conversation.id);
+    if (existing?.status === 'running') throw httpError(409, '该对话正在生成中，请等待或停止当前回复');
+    const run = createChatRun({ conversation, body });
+    // 先挂上当前 SSE，再启动生成，避免错过最早的 start 事件。
+    attachChatRun(res, run);
+    executeChatRun(run);
+    return;
+  }
+
+  // 重新打开网页时接回仍在进行中的生成；事件会从缓冲区回放。
+  if (method === 'GET' && pathname === '/api/chat/stream') {
+    const id = searchParams.get('conversationId') || '';
+    const run = chatRuns.get(id);
+    if (!run) {
+      const sse = new SSE(res);
+      sse.send('idle', { conversationId: id });
       sse.end();
+      return;
     }
+    attachChatRun(res, run);
+    return;
+  }
+
+  if (method === 'GET' && pathname === '/api/chat/active') {
+    const items = [...chatRuns.values()]
+      .filter((run) => run.status === 'running')
+      .map((run) => ({
+        conversationId: run.conversationId,
+        title: run.conversation.title || '',
+        startedAt: run.startedAt
+      }));
+    sendJson(res, 200, { items });
+    return;
+  }
+
+  if (method === 'POST' && pathname === '/api/chat/stop') {
+    const body = await readJsonBody(req);
+    const ok = stopChatRunById(body.conversationId);
+    sendJson(res, 200, { ok });
     return;
   }
 
@@ -1162,6 +1275,11 @@ server.on('error', (err) => {
 
 function shutdown() {
   console.log('\n[Cuti] 正在退出…');
+  // 先中止进行中的对话，让 runChat 把已生成的部分保存下来。
+  for (const run of chatRuns.values()) {
+    run.userStopped = true;
+    try { run.controller.abort(); } catch { /* noop */ }
+  }
   disposeAll();
   server.close(() => process.exit(0));
   setTimeout(() => process.exit(0), 1500).unref();

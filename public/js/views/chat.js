@@ -3,7 +3,9 @@ import { cutiWordmark } from '../brand.js';
 import { icon } from '../icons.js';
 import { brandLogo } from '../logos.js';
 import { renderMarkdown } from '../markdown.js';
-import { startChatRun, stopChatRun, getChatRun, subscribeChatRun } from '../chat-runtime.js';
+import {
+  startChatRun, stopChatRun, getChatRun, subscribeChatRun, isChatActive, resumeChatRun, syncActiveChats
+} from '../chat-runtime.js';
 import { openFileViewer, closeFileViewer } from '../file-viewer.js';
 import {
   state, resetDraft, defaultProvider, providerById, enabledPluginIds, displayModel, THINKING_LEVELS, thinkingById
@@ -147,7 +149,22 @@ export async function mountChat(ctx, id) {
 
   state.currentConversation = conversation;
   let destroyed = false;
+
+  // 另一个标签页/窗口启动的生成不会经过当前页面的 chat-runtime，
+  // 打开对话或网络中断后主动向服务器确认一次，避免漏接正在生成的任务。
+  async function refreshServerRunState() {
+    try {
+      const active = await api('/api/chat/active');
+      syncActiveChats((active.items || []).map((item) => item.conversationId).filter(Boolean));
+    } catch { /* 服务暂时不可用时按普通对话渲染 */ }
+  }
+
   let run = getChatRun(conversation.id);
+  if (!run) await refreshServerRunState();
+  // 页面刷新后本地没有 SSE，但服务器仍在生成：接回同一个事件流。
+  if (!run && isChatActive(conversation.id)) {
+    run = resumeChatRun({ conversation, live: createLiveState(conversation) });
+  }
   let streaming = Boolean(run);
   let live = run?.live || null;
   let liveEl = null;
@@ -156,20 +173,27 @@ export async function mountChat(ctx, id) {
   let drawerOpen = false;
   let drawerEls = null;
   let renderQueued = false;
+  let renderTimer = null;
+  let lastLiveRenderAt = 0;
+  let pointerHold = 0;
+  let pointerReleaseTimer = null;
+  let userScrollHoldUntil = 0;
+  let lastScrollTop = 0;
+  let liveParts = emptyLiveParts();
   const procOpen = new Map();
   const reasonOpen = new Map();
   const stepOpen = new Set();
   const recommendedPlugins = new Set();
 
-  if (run && run.live) {
+  if (run && run.live && run.body?.message) {
     const lastUser = [...conversation.messages].reverse().find((msg) => msg.role === 'user');
-    const hasRunUser = Boolean(lastUser && lastUser.content === (run.body?.message || ''));
+    const hasRunUser = Boolean(lastUser && lastUser.content === run.body.message);
     if (!hasRunUser) {
       conversation.messages.push({
         id: `pending-${run.startedAt}`,
         role: 'user',
-        content: run.body?.message || '',
-        attachments: run.body?.attachments || [],
+        content: run.body.message,
+        attachments: run.body.attachments || [],
         ts: new Date(run.startedAt).toISOString()
       });
     }
@@ -269,18 +293,21 @@ export async function mountChat(ctx, id) {
       stepOpen,
       key: msg.id
     })).join('');
+    liveEl = null;
     if (live) {
       const wrapper = document.createElement('div');
-      wrapper.innerHTML = renderMessage(live, true, { procOpen, reasonOpen, stepOpen, key: 'live' });
+      wrapper.innerHTML = renderLiveShell(live, { procOpen, reasonOpen, stepOpen });
       liveEl = wrapper.firstElementChild;
       inner.appendChild(liveEl);
+      liveParts = emptyLiveParts();
+      patchLive(true);
     }
-    bindMessageActions();
-    requestAnimationFrame(() => scrollToBottom(false));
+    bindMessageActions(inner);
+    if (!live) requestAnimationFrame(() => scrollToBottom(false));
   }
 
-  function bindMessageActions() {
-    inner.querySelectorAll('[data-copy-msg]').forEach((btn) => {
+  function bindMessageActions(root = inner) {
+    root.querySelectorAll('[data-copy-msg]').forEach((btn) => {
       if (btn.dataset.bound) return;
       btn.dataset.bound = '1';
       btn.addEventListener('click', async () => {
@@ -293,7 +320,7 @@ export async function mountChat(ctx, id) {
         toast(ok ? '已复制回复' : '复制失败', { type: ok ? 'success' : 'error' });
       });
     });
-    inner.querySelectorAll('[data-open-file]').forEach((btn) => {
+    root.querySelectorAll('[data-open-file]').forEach((btn) => {
       if (btn.dataset.bound) return;
       btn.dataset.bound = '1';
       btn.addEventListener('click', () => openFileViewer({
@@ -303,14 +330,14 @@ export async function mountChat(ctx, id) {
         size: Number(btn.dataset.fileSize) || 0
       }));
     });
-    inner.querySelectorAll('[data-proc]').forEach((details) => {
+    root.querySelectorAll('[data-proc]').forEach((details) => {
       if (details.dataset.bound) return;
       details.dataset.bound = '1';
       details.addEventListener('toggle', () => {
         if (details.dataset.procKey) procOpen.set(details.dataset.procKey, details.open);
       });
     });
-    inner.querySelectorAll('[data-step-detail]').forEach((details) => {
+    root.querySelectorAll('[data-step-detail]').forEach((details) => {
       if (details.dataset.bound) return;
       details.dataset.bound = '1';
       details.addEventListener('toggle', () => {
@@ -320,7 +347,7 @@ export async function mountChat(ctx, id) {
         else stepOpen.delete(id);
       });
     });
-    inner.querySelectorAll('[data-reason-detail]').forEach((details) => {
+    root.querySelectorAll('[data-reason-detail]').forEach((details) => {
       if (details.dataset.bound) return;
       details.dataset.bound = '1';
       details.querySelector('summary')?.addEventListener('click', () => {
@@ -343,31 +370,121 @@ export async function mountChat(ctx, id) {
     });
   }
 
-  function renderLive() {
+  /**
+   * 只更新发生变化的分区，不再整块替换正在生成的消息。
+   * 这样滚动条、折叠面板和工具步骤在流式输出时保持稳定，可以正常点击/拖拽。
+   */
+  function patchLive(force = false) {
     if (!live || destroyed) return;
-    if (!liveEl) {
+    if (!liveEl || !liveEl.isConnected) {
       const wrapper = document.createElement('div');
-      wrapper.innerHTML = renderMessage(live, true, { procOpen, reasonOpen, stepOpen, key: 'live' });
+      wrapper.innerHTML = renderLiveShell(live, { procOpen, reasonOpen, stepOpen });
       liveEl = wrapper.firstElementChild;
       inner.appendChild(liveEl);
-    } else {
-      const wrapper = document.createElement('div');
-      wrapper.innerHTML = renderMessage(live, true, { procOpen, reasonOpen, stepOpen, key: 'live' });
-      const next = wrapper.firstElementChild;
-      liveEl.replaceWith(next);
-      liveEl = next;
+      liveParts = emptyLiveParts();
+      force = true;
     }
-    bindMessageActions();
-    if (stickToBottom) scrollToBottom(true);
+    // 用户正在点选/拖拽时先攒着，松开后再统一刷新。
+    if (!force && pointerHold > 0) return;
+    // 正在选中流式文本时不要替换节点，否则选区会被打断。
+    if (!force) {
+      const selection = window.getSelection?.();
+      if (selection && !selection.isCollapsed && liveEl.contains(selection.anchorNode)) return;
+    }
+
+    const metaText = liveMeta(live);
+    if (force || metaText !== liveParts.meta) {
+      const metaEl = liveEl.querySelector('[data-live-meta]');
+      if (metaEl) metaEl.textContent = metaText;
+      liveParts.meta = metaText;
+    }
+
+    const processSig = processSignature(live);
+    if (force || processSig !== liveParts.process) {
+      const slot = liveEl.querySelector('[data-live-process]');
+      // 键盘操作折叠面板时，焦点在 summary 上，重建会打断操作。
+      if (slot && !(document.activeElement && slot.contains(document.activeElement))) {
+        slot.innerHTML = renderProcess(live, true, { procOpen, reasonOpen, stepOpen, key: 'live' });
+        bindMessageActions(slot);
+      }
+      liveParts.process = processSig;
+    }
+
+    const warnings = Array.isArray(live.warnings) ? live.warnings : [];
+    const warningSig = warnings.join('\u0001');
+    if (force || warningSig !== liveParts.warnings) {
+      const slot = liveEl.querySelector('[data-live-warnings]');
+      if (slot) slot.innerHTML = warnings.map((warning) => `<div class="chat-warning">${esc(warning)}</div>`).join('');
+      liveParts.warnings = warningSig;
+    }
+
+    const answer = resolveAnswerText(live);
+    if (force || answer !== liveParts.answer) {
+      const slot = liveEl.querySelector('[data-live-answer]');
+      if (slot) {
+        slot.innerHTML = answer
+          ? `${renderMarkdown(answer)}<span class="stream-caret" aria-label="生成中"></span>`
+          : '<div class="stream-placeholder">正在处理<span class="stream-caret" aria-label="生成中"></span></div>';
+      }
+      liveParts.answer = answer;
+    }
+
+    const filesSig = JSON.stringify(live.files || []);
+    if (force || filesSig !== liveParts.files) {
+      const slot = liveEl.querySelector('[data-live-files]');
+      if (slot) {
+        slot.innerHTML = renderSentFiles(live);
+        bindMessageActions(slot);
+      }
+      liveParts.files = filesSig;
+    }
+
+    const error = live.error || '';
+    if (force || error !== liveParts.error) {
+      const slot = liveEl.querySelector('[data-live-error]');
+      if (slot) slot.innerHTML = error ? `<div class="msg-error"><div class="err-label">Error</div>${esc(error)}</div>` : '';
+      liveParts.error = error;
+    }
+
+    const hasAnswer = Boolean(answer);
+    if (force || hasAnswer !== liveParts.hasAnswer) {
+      const slot = liveEl.querySelector('[data-live-actions]');
+      if (slot) {
+        slot.innerHTML = hasAnswer
+          ? `<button class="icon-btn small" data-copy-msg="live" title="复制回复" aria-label="复制回复">${icon('copy', 14)}</button>`
+          : '';
+        bindMessageActions(slot);
+      }
+      liveParts.hasAnswer = hasAnswer;
+    }
+
+    maybeFollowBottom();
+  }
+
+  function renderLive() {
+    patchLive(false);
   }
 
   function scheduleLiveRender() {
-    if (renderQueued) return;
+    if (renderQueued || destroyed) return;
     renderQueued = true;
-    requestAnimationFrame(() => {
-      renderQueued = false;
-      renderLive();
-    });
+    const wait = Math.max(0, 110 - (Date.now() - lastLiveRenderAt));
+    if (renderTimer) clearTimeout(renderTimer);
+    renderTimer = setTimeout(() => {
+      renderTimer = null;
+      requestAnimationFrame(() => {
+        renderQueued = false;
+        lastLiveRenderAt = Date.now();
+        renderLive();
+      });
+    }, wait);
+  }
+
+  function maybeFollowBottom() {
+    if (!stickToBottom || pointerHold > 0) return;
+    if (Date.now() < userScrollHoldUntil) return;
+    scrollEl.scrollTop = scrollEl.scrollHeight;
+    toBottom.classList.add('hidden');
   }
 
   /* ------------------------------ scrolling ------------------------------ */
@@ -383,12 +500,54 @@ export async function mountChat(ctx, id) {
     stickToBottom = true;
   }
 
-  scrollEl.addEventListener('scroll', () => {
+  const onScroll = () => {
+    const top = scrollEl.scrollTop;
     const near = nearBottom();
-    stickToBottom = near;
+    // 用户主动往上滚（包括拖拽滚动条）时，暂停自动跟随，避免和渲染抢滚动位置。
+    if (top < lastScrollTop - 2) {
+      stickToBottom = false;
+      userScrollHoldUntil = Date.now() + 1200;
+    } else if (near) {
+      stickToBottom = true;
+      userScrollHoldUntil = 0;
+    }
+    lastScrollTop = top;
     if (near) toBottom.classList.add('hidden');
     else if ((conversation.messages?.length || 0) + (live ? 1 : 0) > 1) toBottom.classList.remove('hidden');
-  }, { passive: true });
+  };
+  const onWheel = (event) => {
+    if (event.deltaY < 0) {
+      stickToBottom = false;
+      userScrollHoldUntil = Date.now() + 1200;
+    } else if (nearBottom()) {
+      stickToBottom = true;
+    }
+  };
+  const holdPointer = () => {
+    pointerHold += 1;
+    if (pointerReleaseTimer) clearTimeout(pointerReleaseTimer);
+    pointerReleaseTimer = null;
+    // 拖出窗口等极端情况下收不到 pointerup，别把渲染永久冻住。
+    pointerReleaseTimer = setTimeout(() => {
+      pointerReleaseTimer = null;
+      pointerHold = 0;
+      if (live && !destroyed) scheduleLiveRender();
+    }, 5000);
+  };
+  const releasePointer = () => {
+    pointerHold = Math.max(0, pointerHold - 1);
+    if (pointerReleaseTimer) clearTimeout(pointerReleaseTimer);
+    // 等 click/toggle 事件处理完再恢复流式渲染。
+    pointerReleaseTimer = setTimeout(() => {
+      pointerReleaseTimer = null;
+      if (live && !destroyed) scheduleLiveRender();
+    }, 260);
+  };
+  scrollEl.addEventListener('scroll', onScroll, { passive: true });
+  scrollEl.addEventListener('wheel', onWheel, { passive: true });
+  scrollEl.addEventListener('pointerdown', holdPointer, true);
+  window.addEventListener('pointerup', releasePointer, true);
+  window.addEventListener('pointercancel', releasePointer, true);
 
   toBottom.addEventListener('click', () => scrollToBottom(true));
 
@@ -426,6 +585,8 @@ export async function mountChat(ctx, id) {
       finishRun(data);
     } else if (event === 'stopped') {
       finishStopped();
+    } else if (event === 'idle') {
+      finishIdle();
     } else if (event === 'ended') {
       finishEnded(data);
     } else if (event === 'transport-error' && data?.message) {
@@ -445,22 +606,7 @@ export async function mountChat(ctx, id) {
       ts: new Date().toISOString()
     };
     conversation.messages.push(userMessage);
-    live = {
-      id: 'live',
-      role: 'assistant',
-      content: '',
-      answer: '',
-      reasoning: '',
-      rounds: [],
-      toolCalls: [],
-      files: [],
-      warnings: [],
-      processTitle: taskTitle(message),
-      ts: new Date().toISOString(),
-      model: conversation.model,
-      providerId: conversation.providerId,
-      usage: null
-    };
+    live = createLiveState(conversation, message);
     liveEl = null;
     procOpen.delete('live');
     for (const key of [...reasonOpen.keys()]) {
@@ -508,6 +654,7 @@ export async function mountChat(ctx, id) {
     }
     conversation.title = donePayload.conversation?.title || conversation.title;
     conversation.updatedAt = donePayload.conversation?.updatedAt || new Date().toISOString();
+    if (donePayload.aborted) toast('已停止生成', { type: 'default' });
     live = null;
     liveEl = null;
     streaming = false;
@@ -547,6 +694,15 @@ export async function mountChat(ctx, id) {
     await reloadConversation();
   }
 
+  async function finishIdle() {
+    streaming = false;
+    run = null;
+    state.streaming = false;
+    composer.setStreaming(false);
+    updateChatTopbar();
+    await reloadConversation();
+  }
+
   function stopStreaming() {
     if (!streaming) return;
     stopChatRun(conversation.id);
@@ -569,7 +725,11 @@ export async function mountChat(ctx, id) {
       updateChatTopbar();
       renderMessages();
       ctx.renameChat(conversation);
-      const stillRunning = getChatRun(conversation.id);
+      if (!getChatRun(conversation.id)) await refreshServerRunState();
+      const stillRunning = getChatRun(conversation.id)
+        || (isChatActive(conversation.id)
+          ? resumeChatRun({ conversation, live: createLiveState(conversation) })
+          : null);
       if (stillRunning) {
         run = stillRunning;
         live = stillRunning.live;
@@ -760,9 +920,13 @@ export async function mountChat(ctx, id) {
   return () => {
     destroyed = true;
     window.removeEventListener('cuti:chat-model-changed', onModelChanged);
+    window.removeEventListener('pointerup', releasePointer, true);
+    window.removeEventListener('pointercancel', releasePointer, true);
+    if (renderTimer) clearTimeout(renderTimer);
+    if (pointerReleaseTimer) clearTimeout(pointerReleaseTimer);
     unsubscribeRun?.();
-    // Do not abort the run here: generation continues in chat-runtime.js and
-    // the sidebar keeps showing its spinner until it finishes.
+    // Do not abort the run here: generation continues on the server and the
+    // sidebar keeps showing its spinner until it finishes.
     composer.destroy();
     closeDrawer();
     closeFileViewer({ immediate: true });
@@ -801,6 +965,74 @@ function sleep(ms) {
 /* ==========================================================================
    Message rendering
    ========================================================================== */
+
+function emptyLiveParts() {
+  return {
+    process: '',
+    answer: '',
+    warnings: '',
+    files: '',
+    error: '',
+    meta: '',
+    hasAnswer: false
+  };
+}
+
+function createLiveState(conversation, message = '') {
+  const messages = Array.isArray(conversation?.messages) ? conversation.messages : [];
+  const lastUser = [...messages].reverse().find((msg) => msg.role === 'user');
+  return {
+    id: 'live',
+    role: 'assistant',
+    content: '',
+    answer: '',
+    reasoning: '',
+    rounds: [],
+    toolCalls: [],
+    files: [],
+    warnings: [],
+    processTitle: taskTitle(message || lastUser?.content || ''),
+    ts: new Date().toISOString(),
+    model: conversation?.model,
+    providerId: conversation?.providerId,
+    usage: null
+  };
+}
+
+function liveMeta(msg) {
+  return [msg.model || state.currentConversation?.model, timeOnly(msg.ts), '生成中']
+    .filter(Boolean).join(' · ');
+}
+
+function processSignature(msg) {
+  const rounds = Array.isArray(msg.rounds) ? msg.rounds : [];
+  const tools = Array.isArray(msg.toolCalls) ? msg.toolCalls : [];
+  const roundSig = rounds.map((round) => {
+    const text = String(round.text || '');
+    const reasoning = String(round.reasoning || '');
+    return `${round.index}:${text.length}:${text.slice(-12)}:${reasoning.length}:${reasoning.slice(-12)}:${(round.toolIds || []).join('.')}`;
+  }).join('|');
+  const toolSig = tools.map((tool) => `${tool.id}:${tool.status || ''}:${tool.duration || ''}:${String(tool.result || '').length}`).join('|');
+  return `${roundSig}#${toolSig}#${msg.stopped ? 1 : 0}#${msg.error || ''}`;
+}
+
+function renderLiveShell(msg, ui = {}) {
+  return `<div class="msg msg-assistant" data-message="live">
+    <div class="msg-avatar" aria-hidden="true">C</div>
+    <div class="msg-body">
+      <div class="msg-head">
+        <span class="msg-author">Cuti</span>
+        <span class="msg-meta" data-live-meta>${esc(liveMeta(msg))}</span>
+      </div>
+      <div data-live-process>${renderProcess(msg, true, { ...ui, key: 'live' })}</div>
+      <div data-live-warnings></div>
+      <div data-live-answer></div>
+      <div data-live-files></div>
+      <div data-live-error></div>
+      <div class="msg-actions" data-live-actions></div>
+    </div>
+  </div>`;
+}
 
 function renderMessage(msg, isLive = false, ui = {}) {
   if (msg.role === 'user') {

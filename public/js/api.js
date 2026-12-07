@@ -22,13 +22,14 @@ export async function api(path, options = {}) {
   return data;
 }
 
-export async function streamSSE(path, body, { signal, onEvent } = {}) {
+export async function streamSSE(path, body, { signal, onEvent, method = 'POST' } = {}) {
   const res = await fetch(path, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify(body),
+    method,
+    headers: method === 'POST' ? { 'content-type': 'application/json' } : undefined,
+    body: method === 'POST' ? JSON.stringify(body ?? {}) : undefined,
     signal
   });
+  if (res.status === 204) return;
   if (!res.ok) {
     let message = `请求失败（HTTP ${res.status}）`;
     try {

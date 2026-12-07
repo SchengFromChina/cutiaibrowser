@@ -10,7 +10,7 @@ import { mountHome, mountChat } from './views/chat.js';
 import { mountCutiAI, mountTasks, mountPlugins, mountWorkbench } from './views/panels.js';
 import { mountPpt, mountResearch, mountDocs, mountDocsEditor, mountImages } from './views/studio.js';
 import { mountSettings } from './views/settings.js';
-import { activeChatIds, onActiveChatsChanged, stopChatRun } from './chat-runtime.js';
+import { activeChatIds, onActiveChatsChanged, stopChatRun, syncActiveChats } from './chat-runtime.js';
 
 const SECTION_NAMES = {
   home: '',
@@ -64,6 +64,8 @@ async function boot() {
     state.unread = data.notifications.unread || 0;
     state.ready = true;
     resetDraft();
+    // 页面刷新/重开后，服务器上仍在生成的对话继续显示“生成中”。
+    syncActiveChats(Array.isArray(data.activeChats) ? data.activeChats : []);
     applyTheme(state.settings?.ui?.theme, { persist: true });
     if (state.settings.ui?.sidebarCollapsed) app.classList.add('sidebar-collapsed');
     renderSidebar();
@@ -574,11 +576,22 @@ function showDigestToast() {
   });
 }
 
+async function refreshActiveChats() {
+  if (document.hidden) return;
+  try {
+    const data = await api('/api/chat/active');
+    syncActiveChats((data.items || []).map((item) => item.conversationId || item.id).filter(Boolean));
+  } catch { /* 服务重启时静默重试 */ }
+}
+
 function startPolling() {
   setInterval(() => {
     if (document.hidden) return;
     loadNotifications();
   }, 45000);
+  // 后台生成在页面关闭后仍会继续，轮询让侧栏能及时收起“生成中”。
+  setInterval(refreshActiveChats, 8000);
+  window.addEventListener('focus', refreshActiveChats);
 }
 
 /* --------------------------------------------------------------------------

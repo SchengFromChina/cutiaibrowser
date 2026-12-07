@@ -902,7 +902,16 @@ html[data-theme="dark"] .cuti-wordmark-svg.is-orbit .cuti-orbit-line { opacity: 
    -------------------------------------------------------------------------- */
 
 .chat-shell { height: 100%; min-height: 0; display: flex; flex-direction: column; position: relative; background: var(--bg); }
-.chat-scroll { flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; }
+.chat-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
+  /* 流式内容更新时不要因为浏览器滚动锚定突然跳动；跟随逻辑由脚本控制。 */
+  overflow-anchor: none;
+}
 .chat-inner { width: 100%; max-width: 880px; margin: 0 auto; padding: 34px 24px 34px; display: flex; flex-direction: column; gap: 34px; }
 .chat-welcome { padding: 34px 0 8px; display: flex; flex-direction: column; align-items: center; text-align: center; gap: 14px; }
 .chat-welcome-logo { color: var(--ink); line-height: 0; }
