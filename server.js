@@ -30,6 +30,8 @@ import { generateDeck, generateResearch } from './lib/studio.js';
 import { generateImages } from './lib/image.js';
 import { getMcpStatus, testMcpServer, disposeAll } from './lib/mcp.js';
 import { startScheduler, runTask } from './lib/scheduler.js';
+import { installSkill, removeSkill, skillInstallStatus } from './lib/skill-store.js';
+import { githubSourceFor } from './lib/skill-sources.js';
 
 const PORT = Number(process.env.PORT) || 3210;
 const HOST = process.env.HOST || '127.0.0.1';
@@ -652,6 +654,25 @@ async function handleApi(req, res, url) {
     return;
   }
 
+  const skillInstallMatch = pathname.match(/^\/api\/plugins\/skills\/([^/]+)\/install$/);
+  if (skillInstallMatch) {
+    const id = decodeURIComponent(skillInstallMatch[1]);
+    const data = getPluginsData();
+    const item = [...CATALOG, ...data.customSkills].find((entry) => entry.id === id && entry.type === 'skill');
+    if (!item) throw httpError(404, '技能不存在');
+    if (method === 'POST') {
+      const body = await readJsonBody(req);
+      const status = await installSkill(item, { force: body.force !== false });
+      sendJson(res, 200, { status, plugins: pluginPayload() });
+      return;
+    }
+    if (method === 'DELETE') {
+      removeSkill(item);
+      sendJson(res, 200, { plugins: pluginPayload() });
+      return;
+    }
+  }
+
   const customSkillMatch = pathname.match(/^\/api\/plugins\/skills\/([^/]+)$/);
   if (customSkillMatch && method === 'DELETE') {
     const id = decodeURIComponent(customSkillMatch[1]);
@@ -1268,6 +1289,12 @@ function pluginPayload() {
     };
   });
   const catalog = [...builtIn, ...customSkillItems, ...mcpItems];
+  const skillStatus = {};
+  for (const item of catalog) {
+    if (item.type !== 'skill') continue;
+    item.github = githubSourceFor(item);
+    skillStatus[item.id] = skillInstallStatus(item);
+  }
   const enabled = {};
   const configured = {};
   for (const item of catalog) {
@@ -1287,6 +1314,7 @@ function pluginPayload() {
     catalog,
     tools: catalog.filter((item) => item.type === 'tool'),
     skills: catalog.filter((item) => item.type === 'skill'),
+    skillStatus,
     presets: WORKBENCH_PRESETS,
     sections: { tools: TOOL_SECTIONS, skills: SKILL_SECTIONS },
     mcpStatus: getMcpStatus(data.mcpServers)

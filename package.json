@@ -6,7 +6,8 @@
   "description": "CutiAIBrowser — 一个兼容任意 AI API 的本地网页工作台",
   "scripts": {
     "start": "node server.js",
-    "dev": "node --watch server.js"
+    "dev": "node --watch server.js",
+    "skills:install": "node scripts/install-skills.js"
   },
   "engines": {
     "node": ">=20"

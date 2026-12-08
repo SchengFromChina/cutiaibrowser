@@ -346,6 +346,15 @@ $env:CUTI_NO_OPEN="1"; npm start
 - 网络受限时可以用 `CUTI_OFFICECLI_URL` 指定 OfficeCLI 二进制下载地址，或用 `CUTI_PPT_MASTER_ZIP` 指定本地技能包 ZIP；依赖下载慢时可用 `CUTI_PIP_INDEX` 指向 PyPI 镜像。
 - 更新时让 AI 调用对应工具的 `update` 动作即可，会重新下载官方 Release，不依赖 git。
 
+<a name="skills"></a>
+### 🧩 技能库：本地完整技能
+
+- 70 个内置技能与 GitHub 来源的对应关系在 `lib/skill-sources.js`，完整技能预装到 `data/skills/<skill-id>/`，保留 `SKILL.md` 以及 `references/`、`scripts/`、`templates/` 等附件。
+- 首次部署或更新技能时运行 `npm run skills:install`；只安装缺失项可省略参数，强制刷新用 `npm run skills:install -- --force`，也可以只更新指定技能：`npm run skills:install -- --only=office-docx,eng-code-review`。
+- 插件页的技能详情也提供「下载到本地 / 更新本地技能 / 删除本地副本」按钮。
+- 运行时 `search_plugins` 只负责检索，`use_skill` 直接读取本地 `SKILL.md` 和附件，不访问 GitHub。需要读取附件时调用 `use_skill({"skill_id":"office-docx","file":"references/xxx.md"})`；技能脚本可用 `run_command` 在本地技能目录中执行。
+- 预装时 GitHub API 未认证限 60 次/小时；遇到限流可设置 `GITHUB_TOKEN` 环境变量，或稍后重试。
+
 ---
 
 <a name="architecture"></a>

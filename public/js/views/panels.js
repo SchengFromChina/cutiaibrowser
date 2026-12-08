@@ -671,6 +671,7 @@ export async function mountPlugins(ctx) {
   function openPluginDetail(item) {
     const enabled = state.plugins?.enabled?.[item.id] !== false;
     const status = statusOf(item);
+    const skillStatus = item.type === 'skill' ? state.plugins?.skillStatus?.[item.id] : null;
     const index = Math.max(0, (state.plugins.catalog || []).findIndex((entry) => entry.id === item.id));
     const tone = TONES[index % TONES.length];
     const actions = [{ label: '关闭', variant: 'outline' }];
@@ -720,6 +721,48 @@ export async function mountPlugins(ctx) {
       });
     }
 
+    if (item.type === 'skill' && item.github) {
+      actions.push({
+        label: skillStatus?.installed ? '更新本地技能' : '下载到本地',
+        variant: skillStatus?.installed ? 'outline' : 'primary',
+        onClick: async () => {
+          try {
+            const data = await api(`/api/plugins/skills/${encodeURIComponent(item.id)}/install`, {
+              method: 'POST',
+              body: { force: true }
+            });
+            state.plugins = data.plugins;
+            renderPanel();
+            toast(`技能已保存到本地 · ${data.status?.files || 0} 个文件`, { type: 'success' });
+          } catch (err) {
+            toast(err.message || '技能下载失败', { type: 'error' });
+            return false;
+          }
+          return true;
+        }
+      });
+      if (skillStatus?.installed) {
+        actions.push({
+          label: '删除本地副本',
+          variant: 'outline',
+          onClick: async () => {
+            const ok = await confirmDialog({
+              title: `删除「${item.name}」的本地副本`,
+              message: '只删除 data/skills 下的完整技能文件，不删除技能条目；需要时可在插件页重新下载，或运行 npm run skills:install。',
+              confirmLabel: '删除',
+              danger: true
+            });
+            if (!ok) return false;
+            const data = await api(`/api/plugins/skills/${encodeURIComponent(item.id)}/install`, { method: 'DELETE' });
+            state.plugins = data.plugins;
+            renderPanel();
+            toast('本地技能副本已删除', { type: 'success' });
+            return true;
+          }
+        });
+      }
+    }
+
     actions.push({
       label: enabled ? '停用' : '启用',
       variant: 'outline',
@@ -766,7 +809,17 @@ export async function mountPlugins(ctx) {
       : '';
 
     const skillBlock = item.type === 'skill' && item.prompt
-      ? `<details class="plugin-prompt"><summary>查看技能方法</summary><pre>${esc(item.prompt)}</pre></details>`
+      ? `<details class="plugin-prompt"><summary>查看内置速览（GitHub 下载失败时使用）</summary><pre>${esc(item.prompt)}</pre></details>`
+      : '';
+
+    const skillGithubBlock = item.type === 'skill' && item.github
+      ? `<div class="plugin-config-block">
+          <div class="plugin-config-title">${icon('download', 15)} 本地完整技能</div>
+          <p class="plugin-hint-text">${skillStatus?.installed
+            ? `已保存 ${skillStatus.files || 0} 个文件${skillStatus.version ? ` · v${esc(skillStatus.version)}` : ''}，位置 <code>data/skills/${esc(skillStatus.folder || item.id)}</code>；AI 通过 use_skill 直接读取本地文件。`
+            : '本地尚未安装。AI 只会读取本地技能目录；请先点下方「下载到本地」，或运行 <code>npm run skills:install</code>。'}</p>
+          <code>${esc(item.github.repo)}${item.github.path ? ` / ${esc(item.github.path)}` : ''}</code>
+        </div>`
       : '';
 
     openModal({
@@ -782,6 +835,7 @@ export async function mountPlugins(ctx) {
         ${item.repo ? `<a class="plugin-doc-link" href="${esc(item.repo)}" target="_blank" rel="noreferrer">查看 GitHub 来源 ${icon('external', 13)}</a>` : ''}
         ${item.kind === 'core' ? '<p class="plugin-hint-text">这是核心工具，已直接提供给 AI，可直接调用，不需要搜索。</p>' : ''}
         ${authRows}
+        ${skillGithubBlock}
         ${mcpBlock}
         ${skillBlock}
       </div>`,
