@@ -103,6 +103,7 @@ function handleEvent(run, event, data) {
       live.warnings.push(data.message);
     } else if (event === 'usage') {
       live.usage = data.usage;
+      live.context = data.context || live.context || null;
     } else if (event === 'error') {
       live.error = data.message || '生成失败';
     }

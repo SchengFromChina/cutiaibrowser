@@ -4,7 +4,9 @@ import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { URL } from 'node:url';
 
-import { PUBLIC_DIR, DATA_DIR, DECKS_DIR, RESEARCH_DIR, VERSION, ensureDirs, STUDIO_DIR_NAME } from './lib/paths.js';
+import {
+  PUBLIC_DIR, DATA_DIR, CONVERSATIONS_DIR, DECKS_DIR, RESEARCH_DIR, VERSION, ensureDirs, STUDIO_DIR_NAME
+} from './lib/paths.js';
 import {
   publicSettings, updateSettings, getSettings, createConversation, listConversations, getConversation,
   saveConversation, updateConversation, deleteConversation, appendMessage,
@@ -14,7 +16,7 @@ import {
   getTasks, createTask, updateTask, deleteTask, taskRunNow,
   getNotifications, markNotificationsRead, removeNotification, addNotification, setLastDigest,
   usageSummary, getDecks, addDeck, deleteDeck, getResearchList, deleteResearch,
-  workspaceDirFor, getProvider, defaultPluginIds, readStats
+  workspaceDirFor, getProvider, defaultPluginIds, readStats, clearAllConversations
 } from './lib/store.js';
 import {
   mimeType, readJsonBody, sendJson, SSE, uid, safeName, now, dayKey, resolveWithin, truncate
@@ -433,6 +435,39 @@ async function handleApi(req, res, url) {
 
   if (method === 'GET' && pathname === '/api/usage') {
     sendJson(res, 200, usageSummary());
+    return;
+  }
+
+  if (method === 'GET' && pathname === '/api/storage') {
+    sendJson(res, 200, storageSummary());
+    return;
+  }
+
+  if (method === 'POST' && pathname === '/api/storage/clean') {
+    const body = await readJsonBody(req);
+    const scope = ['cache', 'history', 'all'].includes(body.scope) ? body.scope : 'cache';
+    const before = storageSummary();
+    if (scope === 'history' || scope === 'all') {
+      // 先中止所有后台生成，避免清理后又被写回。
+      for (const run of chatRuns.values()) {
+        run.userStopped = true;
+        try { run.controller.abort(); } catch { /* noop */ }
+      }
+      await new Promise((resolve) => setTimeout(resolve, 350));
+      clearAllConversations();
+    }
+    let removed = { workspaces: 0, files: 0, tempDirs: 0 };
+    if (scope === 'cache' || scope === 'all') {
+      removed = cleanWorkspaceCache();
+    }
+    const after = storageSummary();
+    sendJson(res, 200, {
+      ok: true,
+      scope,
+      freedBytes: Math.max(0, before.totalBytes - after.totalBytes),
+      removed,
+      storage: after
+    });
     return;
   }
 
@@ -1045,6 +1080,165 @@ function httpError(status, message) {
   const err = new Error(message);
   err.status = status;
   return err;
+}
+
+function dirStats(dir) {
+  let bytes = 0;
+  let files = 0;
+  const stack = [dir];
+  while (stack.length) {
+    const current = stack.pop();
+    let entries;
+    try { entries = fs.readdirSync(current, { withFileTypes: true }); } catch { continue; }
+    for (const entry of entries) {
+      const abs = path.join(current, entry.name);
+      if (entry.isDirectory()) {
+        stack.push(abs);
+      } else if (entry.isFile()) {
+        try {
+          bytes += fs.statSync(abs).size;
+          files += 1;
+        } catch { /* ignore unreadable files */ }
+      }
+    }
+  }
+  return { bytes, files };
+}
+
+function fileBytes(file) {
+  try { return fs.statSync(file).size; } catch { return 0; }
+}
+
+function conversationIndexIds() {
+  try {
+    const index = JSON.parse(fs.readFileSync(path.join(DATA_DIR, 'conversations.json'), 'utf8'));
+    return new Set((Array.isArray(index.items) ? index.items : []).map((item) => item.id).filter(Boolean));
+  } catch {
+    return new Set();
+  }
+}
+
+function storageSummary() {
+  const settings = getSettings();
+  const workspaceRoot = settings.workspaceRoot;
+  const conversationFiles = dirStats(CONVERSATIONS_DIR);
+  const historyBytes = conversationFiles.bytes + fileBytes(path.join(DATA_DIR, 'conversations.json'));
+  const studioStats = dirStats(path.join(workspaceRoot, STUDIO_DIR_NAME));
+  const deckStats = dirStats(DECKS_DIR);
+  const researchStats = dirStats(RESEARCH_DIR);
+  const workspaceStats = dirStats(workspaceRoot);
+  const activeIds = conversationIndexIds();
+  let orphanWorkspaces = 0;
+  let orphanBytes = 0;
+  const candidates = [];
+  try {
+    for (const entry of fs.readdirSync(workspaceRoot, { withFileTypes: true })) {
+      if (!entry.isDirectory() || entry.name === STUDIO_DIR_NAME || entry.name.startsWith('.')) continue;
+      const dir = path.join(workspaceRoot, entry.name);
+      const metaFile = path.join(dir, '.cuti.json');
+      if (!fs.existsSync(metaFile)) continue;
+      let meta = null;
+      try { meta = JSON.parse(fs.readFileSync(metaFile, 'utf8')); } catch { /* ignore */ }
+      const conversationId = String(meta?.conversationId || '');
+      if (!conversationId || !activeIds.has(conversationId)) {
+        orphanWorkspaces += 1;
+        orphanBytes += dirStats(dir).bytes;
+      }
+      candidates.push(dir);
+    }
+  } catch { /* workspace may not exist yet */ }
+
+  const workspaceBytes = Math.max(0, workspaceStats.bytes - studioStats.bytes);
+  const artifactBytes = studioStats.bytes + deckStats.bytes + researchStats.bytes;
+  return {
+    dataDir: DATA_DIR,
+    workspaceRoot,
+    totalBytes: historyBytes + workspaceStats.bytes + deckStats.bytes + researchStats.bytes,
+    history: {
+      bytes: historyBytes,
+      conversations: activeIds.size,
+      files: conversationFiles.files
+    },
+    workspaces: {
+      bytes: workspaceBytes,
+      files: Math.max(0, workspaceStats.files - studioStats.files),
+      count: candidates.length,
+      orphanCount: orphanWorkspaces,
+      orphanBytes
+    },
+    studio: {
+      bytes: artifactBytes,
+      files: studioStats.files + deckStats.files + researchStats.files
+    }
+  };
+}
+
+function cleanWorkspaceCache() {
+  const settings = getSettings();
+  const workspaceRoot = settings.workspaceRoot;
+  const activeIds = conversationIndexIds();
+  let workspaces = 0;
+  let files = 0;
+  let tempDirs = 0;
+
+  // 1) 删除对话索引中已不存在的孤立工作区（只处理带 .cuti.json 的目录）。
+  try {
+    for (const entry of fs.readdirSync(workspaceRoot, { withFileTypes: true })) {
+      if (!entry.isDirectory() || entry.name === STUDIO_DIR_NAME || entry.name.startsWith('.')) continue;
+      const dir = path.join(workspaceRoot, entry.name);
+      const metaFile = path.join(dir, '.cuti.json');
+      if (!fs.existsSync(metaFile)) continue;
+      let meta = null;
+      try { meta = JSON.parse(fs.readFileSync(metaFile, 'utf8')); } catch { /* ignore */ }
+      const conversationId = String(meta?.conversationId || '');
+      if (conversationId && activeIds.has(conversationId)) continue;
+      const stats = dirStats(dir);
+      try {
+        fs.rmSync(dir, { recursive: true, force: true });
+        workspaces += 1;
+        files += stats.files;
+      } catch { /* keep going */ }
+    }
+  } catch { /* workspace may not exist */ }
+
+  // 2) 删除没有索引记录的会话缓存文件。
+  try {
+    for (const file of fs.readdirSync(CONVERSATIONS_DIR)) {
+      if (!file.endsWith('.json')) continue;
+      const id = file.replace(/\.json$/i, '');
+      if (activeIds.has(id)) continue;
+      try {
+        fs.rmSync(path.join(CONVERSATIONS_DIR, file), { force: true });
+        files += 1;
+      } catch { /* keep going */ }
+    }
+  } catch { /* ignore */ }
+
+  // 3) 清理工作区中的临时目录（Python/测试/工具的中间产物）。
+  const tempNames = new Set(['.cuti-tmp', '__pycache__', '.pytest_cache']);
+  const stack = [workspaceRoot];
+  while (stack.length) {
+    const current = stack.pop();
+    let entries;
+    try { entries = fs.readdirSync(current, { withFileTypes: true }); } catch { continue; }
+    for (const entry of entries) {
+      if (!entry.isDirectory()) continue;
+      if (['node_modules', '.git', '.venv', 'venv'].includes(entry.name)) continue;
+      const abs = path.join(current, entry.name);
+      if (tempNames.has(entry.name)) {
+        const stats = dirStats(abs);
+        try {
+          fs.rmSync(abs, { recursive: true, force: true });
+          tempDirs += 1;
+          files += stats.files;
+        } catch { /* keep going */ }
+        continue;
+      }
+      stack.push(abs);
+    }
+  }
+
+  return { workspaces, files, tempDirs };
 }
 
 function pluginPayload() {

@@ -50,6 +50,7 @@ export async function mountHome(ctx, mode = null) {
     container: document.getElementById('home-composer'),
     mode: 'home',
     ctx,
+    modeKey: mode?.mode || '',
     modeLabel: mode?.label || '',
     modeIcon: mode?.icon || '',
     pluginIds: mode?.pluginIds || null,
@@ -222,6 +223,7 @@ export async function mountChat(ctx, id) {
     mode: 'chat',
     ctx,
     conversation,
+    modeKey: conversation.mode || '',
     placeholder: '继续对话',
     onSend: async ({ text, attachments }) => {
       sendMessage(text, attachments);
@@ -446,6 +448,13 @@ export async function mountChat(ctx, id) {
       liveParts.error = error;
     }
 
+    const contextSig = JSON.stringify(live.context || null);
+    if (force || contextSig !== liveParts.context) {
+      const slot = liveEl.querySelector('[data-live-context]');
+      if (slot) slot.innerHTML = contextFooterHtml(live.context);
+      liveParts.context = contextSig;
+    }
+
     const hasAnswer = Boolean(answer);
     if (force || hasAnswer !== liveParts.hasAnswer) {
       const slot = liveEl.querySelector('[data-live-actions]');
@@ -555,7 +564,7 @@ export async function mountChat(ctx, id) {
 
   function onRunEvent(event, data) {
     if (destroyed) return;
-    if (event === 'delta' || event === 'reasoning' || event === 'tool' || event === 'tool_result' || event === 'warning' || event === 'error') {
+    if (event === 'delta' || event === 'reasoning' || event === 'tool' || event === 'tool_result' || event === 'warning' || event === 'error' || event === 'usage') {
       scheduleLiveRender();
     } else if (event === 'file') {
       if (drawerOpen) loadFiles();
@@ -974,6 +983,7 @@ function emptyLiveParts() {
     files: '',
     error: '',
     meta: '',
+    context: '',
     hasAnswer: false
   };
 }
@@ -995,7 +1005,8 @@ function createLiveState(conversation, message = '') {
     ts: new Date().toISOString(),
     model: conversation?.model,
     providerId: conversation?.providerId,
-    usage: null
+    usage: null,
+    context: null
   };
 }
 
@@ -1029,8 +1040,42 @@ function renderLiveShell(msg, ui = {}) {
       <div data-live-answer></div>
       <div data-live-files></div>
       <div data-live-error></div>
+      <div data-live-context></div>
       <div class="msg-actions" data-live-actions></div>
     </div>
+  </div>`;
+}
+
+function cacheHitRate(usage) {
+  const prompt = Number(usage?.promptTokens || 0);
+  if (!prompt || usage?.cachedTokens === undefined || usage?.cachedTokens === null) return null;
+  const cached = Number(usage.cachedTokens) || 0;
+  return Math.max(0, Math.min(100, Math.round((cached / prompt) * 1000) / 10));
+}
+
+function tokenUsageHtml(usage) {
+  if (!usage?.totalTokens) return '';
+  const rate = cacheHitRate(usage);
+  const rows = [
+    ['输入', `${fmtNumber(usage.promptTokens || 0)} tokens`],
+    ['输出', `${fmtNumber(usage.completionTokens || 0)} tokens`],
+    ['缓存命中率', rate === null ? '—' : `${rate}%`]
+  ];
+  return `<span class="token-usage" tabindex="0" aria-label="Token 用量">${fmtNumber(usage.totalTokens)} tokens<span class="token-tip" role="tooltip">${rows.map(([label, value]) => `<span class="token-tip-row"><span>${label}</span><b>${value}</b></span>`).join('')}</span></span>`;
+}
+
+function contextFooterHtml(context) {
+  if (!context?.window) return '';
+  const windowTokens = Math.max(1, Number(context.window) || 0);
+  const used = Math.max(0, Number(context.used) || 0);
+  const remaining = Math.max(0, windowTokens - used);
+  const percent = Math.min(100, Math.round((used / windowTokens) * 100));
+  const level = percent >= 90 ? 'critical' : percent >= 70 ? 'warn' : '';
+  const usedLabel = context.estimated ? '估算已用' : '已用';
+  return `<div class="context-meter ${level}" title="${usedLabel} ${fmtNumber(used)} tokens · 余量 ${fmtNumber(remaining)} tokens">
+    <span class="context-meter-label">上下文余量</span>
+    <span class="context-meter-bar"><i style="width:${percent}%"></i></span>
+    <span class="context-meter-value">${fmtNumber(remaining)} / ${fmtNumber(windowTokens)}</span>
   </div>`;
 }
 
@@ -1050,16 +1095,17 @@ function renderMessage(msg, isLive = false, ui = {}) {
     </div>`;
   }
 
-  const usage = msg.usage?.totalTokens ? ` · ${fmtNumber(msg.usage.totalTokens)} tokens` : '';
-  const meta = [msg.model || state.currentConversation?.model, timeOnly(msg.ts), isLive ? '生成中' : usage]
-    .filter(Boolean).join(' · ');
+  const metaParts = [msg.model || state.currentConversation?.model, timeOnly(msg.ts), isLive ? '生成中' : '']
+    .filter(Boolean).map((part) => esc(part));
+  const usageHtml = !isLive ? tokenUsageHtml(msg.usage) : '';
+  if (usageHtml) metaParts.push(usageHtml);
   const hasAnswer = Boolean(resolveAnswerText(msg));
   return `<div class="msg msg-assistant" data-message="${esc(msg.id)}">
     <div class="msg-avatar" aria-hidden="true">C</div>
     <div class="msg-body">
       <div class="msg-head">
         <span class="msg-author">Cuti</span>
-        <span class="msg-meta">${esc(meta)}</span>
+        <span class="msg-meta">${metaParts.join(' · ')}</span>
       </div>
       ${renderAssistantBody(msg, isLive, ui)}
       <div class="msg-actions">
@@ -1084,6 +1130,7 @@ function renderAssistantBody(msg, isLive, ui = {}) {
   if (msg.error) {
     html += `<div class="msg-error"><div class="err-label">Error</div>${esc(msg.error)}</div>`;
   }
+  html += contextFooterHtml(msg.context);
   return html;
 }
 
@@ -1433,9 +1480,11 @@ class Composer {
     this.busy = false;
     this.busyLabel = '';
     this.popoverKind = null;
+    this.modeKey = options.modeKey || this.conversation?.mode || '';
     this.modeLabel = options.modeLabel || '';
     this.modeIcon = options.modeIcon || '';
     this.thinking = state.settings?.context?.thinking || state.draft.thinking || 'standard';
+    if (this.fastDisabled && this.thinking === 'fast') this.thinking = 'standard';
 
     const provider = providerById(this.conversation?.providerId || state.draft.providerId) || defaultProvider();
     this.providerId = provider?.id || '';
@@ -1445,6 +1494,10 @@ class Composer {
     this.render();
     this.bind();
     this.refreshSendState();
+  }
+
+  get fastDisabled() {
+    return ['ppt', 'docs', 'research'].includes(this.modeKey);
   }
 
   render() {
@@ -1675,6 +1728,7 @@ class Composer {
     this.model = state.draft.model || provider?.model || provider?.models?.[0] || '';
     this.pluginIds = [...(state.draft.pluginIds || enabledPluginIds())];
     this.thinking = state.settings?.context?.thinking || state.draft.thinking || 'standard';
+    if (this.fastDisabled && this.thinking === 'fast') this.thinking = 'standard';
     this.refreshHeader();
   }
 
@@ -1863,18 +1917,21 @@ class Composer {
       <button class="icon-btn small" data-close-popover aria-label="关闭">${icon('x', 14)}</button>
     </div>
     <div class="thinking-options">
-      ${THINKING_LEVELS.map((level) => `
-        <button class="thinking-option ${this.thinking === level.id ? 'active' : ''}" data-thinking-level="${level.id}">
+      ${THINKING_LEVELS.map((level) => {
+        const disabled = this.fastDisabled && level.id === 'fast';
+        return `<button class="thinking-option ${this.thinking === level.id ? 'active' : ''}" data-thinking-level="${level.id}" ${disabled ? 'disabled aria-disabled="true"' : ''}>
           <span class="thinking-mark">${icon(level.id === 'fast' ? 'zap' : level.id === 'deep' ? 'sparkles' : 'brain', 17)}</span>
-          <span class="thinking-copy"><strong>${level.label}</strong><small>${level.hint}</small></span>
+          <span class="thinking-copy"><strong>${level.label}</strong><small>${disabled ? '创作模式不使用快速挡位' : level.hint}</small></span>
           <span class="check">${this.thinking === level.id ? '✓' : ''}</span>
-        </button>`).join('')}
+        </button>`;
+      }).join('')}
     </div>`;
   }
 
   bindThinkingPopover(wrapper) {
     wrapper.querySelectorAll('[data-thinking-level]').forEach((btn) => {
       btn.addEventListener('click', () => {
+        if (btn.disabled) return;
         this.thinking = btn.dataset.thinkingLevel;
         state.draft.thinking = this.thinking;
         if (!state.settings.context) state.settings.context = {};

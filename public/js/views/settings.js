@@ -2,7 +2,7 @@ import { api } from '../api.js';
 import { icon } from '../icons.js';
 import { state } from '../state.js';
 import {
-  esc, toast, fmtDate, openModal, closeModal, confirmDialog, hero, badge, modelSelectHtml
+  esc, toast, fmtDate, fmtBytes, fmtNumber, openModal, closeModal, confirmDialog, hero, badge, modelSelectHtml
 } from '../ui.js';
 import { PROVIDER_PRESETS, PRESET_CATEGORIES } from '../provider-presets.js';
 import { applyTheme, normalizeTheme, THEME_LABELS } from '../theme.js';
@@ -33,6 +33,7 @@ export async function mountSettings(ctx) {
       <nav class="settings-nav" aria-label="设置分区">
         <button class="active" data-goto="settings-api">API</button>
         <button data-goto="settings-workspace">工作区</button>
+        <button data-goto="settings-storage">存储</button>
         <button data-goto="settings-interface">界面</button>
         <button data-goto="settings-notifications">通知</button>
         <button data-goto="settings-context">上下文</button>
@@ -100,6 +101,33 @@ export async function mountSettings(ctx) {
           <p class="mini mt-8">命令执行工具默认优先使用这里的 Python；需要其他语言时直接运行对应命令。</p>
         </section>
 
+        <section class="settings-section" id="settings-storage">
+          <div class="settings-section-head">
+            <div><h2>存储</h2></div>
+            <button class="btn btn-ghost btn-sm" id="refresh-storage">${icon('refresh', 14)}刷新</button>
+          </div>
+          <p class="mini" style="margin-top:-8px">聊天缓存和创作产物占用本机磁盘，当前总计 <b id="storage-total">—</b>。清理只影响本地文件，不会调用模型。</p>
+          <div class="storage-grid" id="storage-stats">
+            <div class="storage-cell"><div class="storage-label">正在统计</div><div class="storage-value">—</div></div>
+          </div>
+          <div class="storage-actions">
+            <div class="storage-action">
+              <div class="toggle-copy">
+                <div class="toggle-title">清理缓存</div>
+                <div class="toggle-desc" id="storage-cache-desc">删除已删除对话的残留工作区、无效会话缓存和临时目录，不影响当前对话。</div>
+              </div>
+              <button class="btn btn-outline btn-sm" id="storage-clean-cache">清理缓存</button>
+            </div>
+            <div class="storage-action">
+              <div class="toggle-copy">
+                <div class="toggle-title">清空聊天记录</div>
+                <div class="toggle-desc">删除所有对话消息与索引，工作区中的文件会保留。此操作不可撤销。</div>
+              </div>
+              <button class="btn btn-ochre btn-sm" id="storage-clear-history">清空聊天记录</button>
+            </div>
+          </div>
+        </section>
+
         <section class="settings-section" id="settings-interface">
           <div class="settings-section-head"><div><h2>界面</h2></div></div>
           <div class="toggle-row">
@@ -151,10 +179,9 @@ export async function mountSettings(ctx) {
         </section>
 
         <section class="settings-section" id="settings-context">
-          <div class="settings-section-head"><div><h2>上下文</h2></div></div>
+          <div class="settings-section-head"><div><h2>上下文与工具预算</h2></div></div>
           <div class="form-grid">
             <label class="field"><span class="field-label">历史消息数</span><input class="input" id="context-history" type="number" min="6" max="100" value="${Number(settings.context?.maxHistory || 40)}" /></label>
-            <label class="field"><span class="field-label">最大工具轮数</span><input class="input" id="context-tools" type="number" min="4" max="120" value="${Number(settings.context?.maxToolRounds || 60)}" /></label>
             <label class="field"><span class="field-label">Temperature</span><input class="input" id="context-temp" type="number" min="0" max="2" step="0.1" value="${Number(settings.context?.temperature ?? 0.7)}" /></label>
             <div class="field field-full"><span class="field-label">思考难度</span>
               <div class="segmented" id="context-thinking">
@@ -162,6 +189,24 @@ export async function mountSettings(ctx) {
                 <button type="button" data-thinking="standard" class="${!settings.context?.thinking || settings.context?.thinking === 'standard' ? 'active' : ''}">标准</button>
                 <button type="button" data-thinking="deep" class="${settings.context?.thinking === 'deep' ? 'active' : ''}">极致</button>
               </div>
+            </div>
+            <div class="field field-full">
+              <span class="field-label">工具调用挡位</span>
+              <div class="round-grid">
+                <label class="round-field"><span>快速</span><input class="input" id="context-tools-fast" type="number" min="2" max="200" value="${Number(settings.context?.toolRounds?.fast || 12)}" /><small>默认 12 轮</small></label>
+                <label class="round-field"><span>标准</span><input class="input" id="context-tools-standard" type="number" min="4" max="200" value="${Number(settings.context?.toolRounds?.standard || 40)}" /><small>默认 40 轮</small></label>
+                <label class="round-field"><span>极致</span><input class="input" id="context-tools-deep" type="number" min="4" max="300" value="${Number(settings.context?.toolRounds?.deep || 80)}" /><small>默认 80 轮</small></label>
+              </div>
+              <p class="mini mt-8">每次工具调用计 1 轮，同一回合并行多个工具分别计数；send_file 不占用轮数。AI 会在对话开始时得知本轮上限。</p>
+            </div>
+            <div class="field field-full">
+              <span class="field-label">创作模式工具调用</span>
+              <div class="round-grid">
+                <label class="round-field"><span>PPT</span><input class="input" id="context-tools-ppt" type="number" min="8" max="300" value="${Number(settings.context?.modeToolRounds?.ppt || 80)}" /><small>默认 80 轮</small></label>
+                <label class="round-field"><span>文档</span><input class="input" id="context-tools-docs" type="number" min="8" max="300" value="${Number(settings.context?.modeToolRounds?.docs || 60)}" /><small>默认 60 轮</small></label>
+                <label class="round-field"><span>深度研究</span><input class="input" id="context-tools-research" type="number" min="8" max="300" value="${Number(settings.context?.modeToolRounds?.research || 80)}" /><small>默认 80 轮</small></label>
+              </div>
+              <p class="mini mt-8">PPT、文档、深度研究使用独立预算，并禁用「快速」挡位；仍可选择标准或极致。</p>
             </div>
           </div>
         </section>
@@ -325,6 +370,91 @@ export async function mountSettings(ctx) {
     }
   });
 
+  /* storage */
+  let storage = null;
+  async function refreshStorage() {
+    try {
+      storage = await api('/api/storage');
+      renderStorage();
+    } catch (err) {
+      const root = document.getElementById('storage-stats');
+      if (root) root.innerHTML = `<div class="storage-cell"><div class="storage-label">统计失败</div><div class="storage-value">${esc(err.message)}</div></div>`;
+    }
+  }
+
+  function renderStorage() {
+    const root = document.getElementById('storage-stats');
+    if (!root || !storage) return;
+    const cells = [
+      ['聊天记录', storage.history?.bytes, `${fmtNumber(storage.history?.conversations)} 个对话`],
+      ['对话工作区', storage.workspaces?.bytes, `${fmtNumber(storage.workspaces?.count)} 个工作区 · ${fmtNumber(storage.workspaces?.files)} 个文件`],
+      ['创作产物', storage.studio?.bytes, `${fmtNumber(storage.studio?.files)} 个文件`],
+      ['可清理缓存', storage.workspaces?.orphanBytes, `${fmtNumber(storage.workspaces?.orphanCount)} 个残留工作区`]
+    ];
+    root.innerHTML = cells.map(([label, bytes, note]) => `
+      <div class="storage-cell">
+        <div class="storage-label">${esc(label)}</div>
+        <div class="storage-value">${fmtBytes(bytes)}</div>
+        <div class="storage-note">${esc(note)}</div>
+      </div>`).join('');
+    const totalEl = document.getElementById('storage-total');
+    if (totalEl) totalEl.textContent = fmtBytes(storage.totalBytes);
+    const cacheDesc = document.getElementById('storage-cache-desc');
+    if (cacheDesc) {
+      cacheDesc.textContent = `删除已删除对话的残留工作区、无效会话缓存和临时目录，本次预计可释放 ${fmtBytes(storage.workspaces?.orphanBytes)}。不影响当前对话。`;
+    }
+  }
+
+  document.getElementById('refresh-storage')?.addEventListener('click', refreshStorage);
+
+  document.getElementById('storage-clean-cache')?.addEventListener('click', async () => {
+    const ok = await confirmDialog({
+      title: '清理缓存',
+      message: `将删除孤立工作区、无效会话缓存和临时目录，预计释放 ${fmtBytes(storage?.workspaces?.orphanBytes || 0)}。当前对话与其工作区不会受影响。`,
+      confirmLabel: '清理'
+    });
+    if (!ok) return;
+    const btn = document.getElementById('storage-clean-cache');
+    if (btn) btn.disabled = true;
+    try {
+      const data = await api('/api/storage/clean', { method: 'POST', body: { scope: 'cache' } });
+      storage = data.storage;
+      renderStorage();
+      toast(`缓存已清理，释放 ${fmtBytes(data.freedBytes)}`, { type: 'success' });
+    } catch (err) {
+      toast(`清理失败：${err.message}`, { type: 'error' });
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  });
+
+  document.getElementById('storage-clear-history')?.addEventListener('click', async () => {
+    const ok = await confirmDialog({
+      title: '清空聊天记录',
+      message: '所有对话消息与索引会被删除，工作区中的文件会保留。此操作不可撤销。',
+      confirmLabel: '清空记录',
+      danger: true
+    });
+    if (!ok) return;
+    const btn = document.getElementById('storage-clear-history');
+    if (btn) btn.disabled = true;
+    try {
+      const data = await api('/api/storage/clean', { method: 'POST', body: { scope: 'history' } });
+      storage = data.storage;
+      renderStorage();
+      state.conversations = [];
+      state.currentConversation = null;
+      ctx.refreshHistory?.();
+      toast(`聊天记录已清空，释放 ${fmtBytes(data.freedBytes)}`, { type: 'success' });
+    } catch (err) {
+      toast(`清空失败：${err.message}`, { type: 'error' });
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  });
+
+  refreshStorage();
+
   document.getElementById('save-open-workspace')?.addEventListener('click', async () => {
     const ok = await saveAll();
     if (!ok) return;
@@ -349,6 +479,7 @@ export async function mountSettings(ctx) {
       model: '',
       models: [],
       imageModel: '',
+      contextWindow: 0,
       note: ''
     });
   });
@@ -423,6 +554,7 @@ export async function mountSettings(ctx) {
       model: preset.model,
       models: [...(preset.models || [])],
       imageModel: preset.imageModel || '',
+      contextWindow: preset.contextWindow || 0,
       note: preset.note || '',
       keyPlaceholder: preset.keyPlaceholder || 'sk-...'
     });
@@ -487,6 +619,7 @@ export async function mountSettings(ctx) {
         <label class="field field-full"><span class="field-label">API Key</span><input class="input input-code" id="provider-key" type="password" placeholder="${provider.hasKey ? '已保存，留空保持不变' : esc(provider.keyPlaceholder || 'sk-...')}" /></label>
         <label class="field"><span class="field-label">默认文本模型</span><input class="input input-code" id="provider-model" value="${esc(provider.model || '')}" placeholder="gpt-4.1-mini" /></label>
         <label class="field"><span class="field-label">图片模型</span><input class="input input-code" id="provider-image-model" value="${esc(provider.imageModel || '')}" placeholder="gpt-image-1" /></label>
+        <label class="field"><span class="field-label">上下文窗口（tokens）</span><input class="input input-code" id="provider-context-window" type="number" min="0" step="1000" value="${Number(provider.contextWindow) > 0 ? Number(provider.contextWindow) : ''}" placeholder="自动估算，如 128000" /></label>
         <label class="field field-full"><span class="field-label">可选模型（每行一个）</span><textarea class="input input-code" id="provider-models" rows="4" placeholder="gpt-4.1&#10;gpt-4.1-mini">${esc((provider.models || []).join('\n'))}</textarea></label>
         <label class="field field-full"><span class="field-label">备注</span><input class="input" id="provider-note" value="${esc(provider.note || '')}" placeholder="可选" /></label>
         ${provider.hasKey ? `<label class="field field-full"><span class="check-inline"><input type="checkbox" id="provider-clear-key" /> 清除已保存的 API Key</span></label>` : ''}
@@ -505,6 +638,7 @@ export async function mountSettings(ctx) {
       const apiKey = document.getElementById('provider-key').value.trim();
       const model = document.getElementById('provider-model').value.trim();
       const imageModel = document.getElementById('provider-image-model').value.trim();
+      const contextWindow = Math.max(0, Number(document.getElementById('provider-context-window').value) || 0);
       const models = document.getElementById('provider-models').value.split('\n').map((line) => line.trim()).filter(Boolean);
       const clearKey = document.getElementById('provider-clear-key')?.checked;
       if (!name) { toast('请填写显示名称', { type: 'error' }); return; }
@@ -520,6 +654,7 @@ export async function mountSettings(ctx) {
         model: model || models[0] || '',
         models: models.length ? models : (model ? [model] : []),
         imageModel,
+        contextWindow,
         note: document.getElementById('provider-note').value.trim(),
         clearApiKey: clearKey || undefined
       };
@@ -635,9 +770,18 @@ export async function mountSettings(ctx) {
         },
         context: {
           maxHistory: clamp(Number(document.getElementById('context-history').value) || 40, 6, 100),
-          maxToolRounds: clamp(Number(document.getElementById('context-tools').value) || 60, 4, 120),
           temperature: clamp(Number(document.getElementById('context-temp').value), 0, 2),
-          thinking: settings.context?.thinking || 'standard'
+          thinking: settings.context?.thinking || 'standard',
+          toolRounds: {
+            fast: clamp(Number(document.getElementById('context-tools-fast').value) || 12, 2, 200),
+            standard: clamp(Number(document.getElementById('context-tools-standard').value) || 40, 4, 200),
+            deep: clamp(Number(document.getElementById('context-tools-deep').value) || 80, 4, 300)
+          },
+          modeToolRounds: {
+            ppt: clamp(Number(document.getElementById('context-tools-ppt').value) || 80, 8, 300),
+            docs: clamp(Number(document.getElementById('context-tools-docs').value) || 60, 8, 300),
+            research: clamp(Number(document.getElementById('context-tools-research').value) || 80, 8, 300)
+          }
         },
         providers: settings.providers.map(providerPayload),
         activeProviderId: settings.activeProviderId,
