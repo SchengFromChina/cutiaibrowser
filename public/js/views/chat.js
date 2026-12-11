@@ -1183,6 +1183,7 @@ const TOOL_ICONS = {
   web_search: 'search',
   read_webpage: 'globe',
   academic_search: 'library',
+  search_dialog: 'search',
   generate_image: 'image',
   save_memory: 'brain',
   officecli: 'file-text',
@@ -1203,6 +1204,7 @@ function toolFallbackLabel(tool) {
   if (name === 'write_file') return `写入文件 ${file}`;
   if (name === 'edit_file') return `编辑文件 ${file}`;
   if (name === 'send_file') return `发送文件 ${file}`;
+  if (name === 'search_dialog') return `检索历史对话「${String(args.query || '').slice(0, 30)}」`;
   if (name === 'run_command') {
     const command = String(args.command || '').split(/\r?\n/).find((line) => line.trim()) || '';
     return command ? `运行命令 ${command.trim().slice(0, 34)}` : '运行命令';

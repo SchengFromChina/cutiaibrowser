@@ -183,6 +183,15 @@ export async function mountSettings(ctx) {
           <div class="form-grid">
             <label class="field"><span class="field-label">历史消息数</span><input class="input" id="context-history" type="number" min="6" max="100" value="${Number(settings.context?.maxHistory || 40)}" /></label>
             <label class="field"><span class="field-label">Temperature</span><input class="input" id="context-temp" type="number" min="0" max="2" step="0.1" value="${Number(settings.context?.temperature ?? 0.7)}" /></label>
+            <label class="field"><span class="field-label">最大上下文（tokens）</span><input class="input input-code" id="context-max" type="number" min="4000" max="10000000" step="1000" value="${Number(settings.context?.maxContext || 1000000)}" /></label>
+            <label class="field"><span class="field-label">快满阈值</span><input class="input" value="90%" disabled /></label>
+            <div class="field field-full"><span class="field-label">上下文快满时（超过 90%）</span>
+              <select class="input" id="context-overflow">
+                <option value="stop" ${settings.context?.contextOverflow === 'stop' ? 'selected' : ''}>终止对话</option>
+                <option value="compress" ${!settings.context?.contextOverflow || settings.context?.contextOverflow === 'compress' ? 'selected' : ''}>压缩上下文（结构化摘要）</option>
+                <option value="search" ${settings.context?.contextOverflow === 'search' ? 'selected' : ''}>搜索式上下文（摘要 + search_dialog）</option>
+              </select>
+            </div>
             <div class="field field-full"><span class="field-label">思考难度</span>
               <div class="segmented" id="context-thinking">
                 <button type="button" data-thinking="fast" class="${settings.context?.thinking === 'fast' ? 'active' : ''}">快速</button>
@@ -209,6 +218,8 @@ export async function mountSettings(ctx) {
               <p class="mini mt-8">PPT、文档、深度研究使用独立预算，并禁用「快速」挡位；仍可选择标准或极致。</p>
             </div>
           </div>
+          <p class="mini mt-8">最大上下文默认 1,000,000 tokens（1M）；提供商列表里单独填写的「上下文窗口」优先。超过 90% 即视为快满：<b>终止对话</b>会停止调用模型；<b>压缩上下文</b>会生成 Objective、Requirements、Decisions、Work State、Completed、Active、Blocked、Next Move、Relevant Files、Important Context 结构化摘要；<b>搜索式上下文</b>在摘要基础上把历史按段落归档，并提供 search_dialog 工具检索旧细节。</p>
+          <p class="mini mt-8">工具预算每执行 10 次会在系统提示词中自动更新剩余次数；send_file 不占用次数，预算用尽后仍可发送文件。</p>
         </section>
 
         <section class="settings-section" id="settings-about">
@@ -313,6 +324,13 @@ export async function mountSettings(ctx) {
     dirty = true;
     updateDirty();
   }));
+
+  document.getElementById('context-overflow')?.addEventListener('change', (event) => {
+    settings.context = settings.context || {};
+    settings.context.contextOverflow = event.target.value;
+    dirty = true;
+    updateDirty();
+  });
 
   document.getElementById('ui-work-collapsible')?.addEventListener('click', (event) => {
     const btn = event.currentTarget;
@@ -619,7 +637,7 @@ export async function mountSettings(ctx) {
         <label class="field field-full"><span class="field-label">API Key</span><input class="input input-code" id="provider-key" type="password" placeholder="${provider.hasKey ? '已保存，留空保持不变' : esc(provider.keyPlaceholder || 'sk-...')}" /></label>
         <label class="field"><span class="field-label">默认文本模型</span><input class="input input-code" id="provider-model" value="${esc(provider.model || '')}" placeholder="gpt-4.1-mini" /></label>
         <label class="field"><span class="field-label">图片模型</span><input class="input input-code" id="provider-image-model" value="${esc(provider.imageModel || '')}" placeholder="gpt-image-1" /></label>
-        <label class="field"><span class="field-label">上下文窗口（tokens）</span><input class="input input-code" id="provider-context-window" type="number" min="0" step="1000" value="${Number(provider.contextWindow) > 0 ? Number(provider.contextWindow) : ''}" placeholder="自动估算，如 128000" /></label>
+        <label class="field"><span class="field-label">上下文窗口（tokens，可选）</span><input class="input input-code" id="provider-context-window" type="number" min="0" step="1000" value="${Number(provider.contextWindow) > 0 ? Number(provider.contextWindow) : ''}" placeholder="留空使用全局最大上下文（默认 1M）" /></label>
         <label class="field field-full"><span class="field-label">可选模型（每行一个）</span><textarea class="input input-code" id="provider-models" rows="4" placeholder="gpt-4.1&#10;gpt-4.1-mini">${esc((provider.models || []).join('\n'))}</textarea></label>
         <label class="field field-full"><span class="field-label">备注</span><input class="input" id="provider-note" value="${esc(provider.note || '')}" placeholder="可选" /></label>
         ${provider.hasKey ? `<label class="field field-full"><span class="check-inline"><input type="checkbox" id="provider-clear-key" /> 清除已保存的 API Key</span></label>` : ''}
@@ -770,6 +788,8 @@ export async function mountSettings(ctx) {
         },
         context: {
           maxHistory: clamp(Number(document.getElementById('context-history').value) || 40, 6, 100),
+          maxContext: clamp(Number(document.getElementById('context-max').value) || 1000000, 4000, 10000000),
+          contextOverflow: document.getElementById('context-overflow').value || 'compress',
           temperature: clamp(Number(document.getElementById('context-temp').value), 0, 2),
           thinking: settings.context?.thinking || 'standard',
           toolRounds: {

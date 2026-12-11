@@ -213,6 +213,13 @@ function serveStatic(req, res, url) {
 
 /* ----------------------------------- api ----------------------------------- */
 
+function publicConversation(conversation) {
+  if (!conversation) return conversation;
+  // 历史检索归档只在服务端使用，不随对话详情下发给浏览器。
+  const { contextArchive, ...rest } = conversation;
+  return rest;
+}
+
 async function handleApi(req, res, url) {
   const { pathname, searchParams } = url;
   const method = req.method || 'GET';
@@ -308,7 +315,7 @@ async function handleApi(req, res, url) {
       mode: body.mode,
       pluginIds: body.pluginIds
     });
-    sendJson(res, 201, { conversation });
+    sendJson(res, 201, { conversation: publicConversation(conversation) });
     return;
   }
 
@@ -318,7 +325,7 @@ async function handleApi(req, res, url) {
     if (method === 'GET') {
       const conversation = getConversation(id);
       if (!conversation) throw httpError(404, '对话不存在');
-      sendJson(res, 200, { conversation });
+      sendJson(res, 200, { conversation: publicConversation(conversation) });
       return;
     }
     if (method === 'PATCH') {
@@ -329,7 +336,7 @@ async function handleApi(req, res, url) {
       }
       const conversation = updateConversation(id, allowed);
       if (!conversation) throw httpError(404, '对话不存在');
-      sendJson(res, 200, { conversation });
+      sendJson(res, 200, { conversation: publicConversation(conversation) });
       return;
     }
     if (method === 'DELETE') {
