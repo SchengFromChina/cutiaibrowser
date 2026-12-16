@@ -1,12 +1,22 @@
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
-import { spawn } from 'node:child_process';
-import { URL } from 'node:url';
+import { randomBytes, timingSafeEqual } from 'node:crypto';
+import { URL, fileURLToPath } from 'node:url';
+import { spawnDetached } from './lib/shell.js';
 
 import {
-  PUBLIC_DIR, DATA_DIR, CONVERSATIONS_DIR, DECKS_DIR, RESEARCH_DIR, VERSION, ensureDirs, STUDIO_DIR_NAME
+  PUBLIC_DIR, DATA_DIR, DECKS_DIR, RESEARCH_DIR,
+  VERSION, ensureDirs, STUDIO_DIR_NAME
 } from './lib/paths.js';
+import { RUNTIME, runtimeInfo, isMobileRuntime, maxUploadBytes } from './lib/runtime.js';
+import {
+  storageSummary, cleanCache, cleanOldArtifacts, applyRetention, systemMemory, clearStorageCache
+} from './lib/storage-manager.js';
+import {
+  saveRunCheckpoint, removeRunCheckpoint, listRecoverableRuns, dismissRunCheckpoint,
+  markRunningAsInterrupted, cleanupOldCheckpoints
+} from './lib/run-checkpoints.js';
 import {
   publicSettings, updateSettings, getSettings, createConversation, listConversations, getConversation,
   saveConversation, updateConversation, deleteConversation, appendMessage,
@@ -35,10 +45,41 @@ import { githubSourceFor } from './lib/skill-sources.js';
 
 const PORT = Number(process.env.PORT) || 3210;
 const HOST = process.env.HOST || '127.0.0.1';
+const AUTH_TOKEN = String(process.env.CUTI_AUTH_TOKEN || '').trim()
+  || (isMobileRuntime() ? randomBytes(24).toString('hex') : '');
+const EVENT_CAP = RUNTIME.embedded ? 1200 : 5000;
 // 生成任务属于服务进程，而不是某一条 HTTP 连接。网页关闭只会移除 SSE 订阅，
 // runChat 继续执行并把最终消息写回对话；重新打开网页时可以接着回放事件流。
 const chatRuns = new Map();
-const CHAT_RUN_TTL_MS = 5 * 60 * 1000;
+const CHAT_RUN_TTL_MS = isMobileRuntime() ? 2 * 60 * 1000 : 5 * 60 * 1000;
+
+function safeEqual(left, right) {
+  const a = Buffer.from(String(left || ''));
+  const b = Buffer.from(String(right || ''));
+  if (a.length !== b.length) return false;
+  try { return timingSafeEqual(a, b); } catch { return false; }
+}
+
+function requestToken(req, url) {
+  const header = String(req.headers.authorization || '');
+  if (header.toLowerCase().startsWith('bearer ')) return header.slice(7).trim();
+  const cookie = String(req.headers.cookie || '');
+  for (const part of cookie.split(';')) {
+    const at = part.indexOf('=');
+    if (at < 0) continue;
+    if (part.slice(0, at).trim() === 'cuti_token') return decodeURIComponent(part.slice(at + 1).trim());
+  }
+  return String(url.searchParams.get('token') || '');
+}
+
+function isAuthorized(req, url) {
+  if (!AUTH_TOKEN) return true;
+  return safeEqual(requestToken(req, url), AUTH_TOKEN);
+}
+
+export function getAuthToken() {
+  return AUTH_TOKEN;
+}
 
 function runningChatIds() {
   return [...chatRuns.values()]
@@ -46,10 +87,23 @@ function runningChatIds() {
     .map((run) => run.conversationId);
 }
 
+function recoverableSummaries() {
+  return listRecoverableRuns().map((run) => ({
+    conversationId: run.conversationId,
+    title: run.title || '',
+    status: run.status,
+    startedAt: run.startedAt,
+    updatedAt: run.updatedAt,
+    preview: String(run.partialContent || '').slice(0, 240),
+    toolCount: Array.isArray(run.toolCalls) ? run.toolCalls.length : 0
+  }));
+}
+
 function createChatRun({ conversation, body }) {
   const run = {
     id: conversation.id,
     conversationId: conversation.id,
+    title: conversation.title || '',
     conversation,
     body,
     controller: new AbortController(),
@@ -59,15 +113,67 @@ function createChatRun({ conversation, body }) {
     status: 'running',
     userStopped: false,
     startedAt: Date.now(),
-    finishedAt: 0
+    finishedAt: 0,
+    partialContent: '',
+    partialReasoning: '',
+    toolCalls: [],
+    files: [],
+    warnings: [],
+    error: '',
+    lastCheckpointAt: 0
   };
   chatRuns.set(run.id, run);
+  saveRunCheckpoint(run);
   return run;
+}
+
+function observeRunEvent(run, event, data) {
+  if (event === 'delta') {
+    run.partialContent = `${run.partialContent || ''}${data?.text || ''}`;
+  } else if (event === 'reasoning') {
+    run.partialReasoning = `${run.partialReasoning || ''}${data?.text || ''}`;
+  } else if (event === 'start' || event === 'title') {
+    run.title = data?.title || run.title;
+  } else if (event === 'tool') {
+    run.toolCalls = Array.isArray(run.toolCalls) ? run.toolCalls : [];
+    run.toolCalls.push({
+      id: data?.id,
+      name: data?.name,
+      label: data?.label,
+      args: data?.args || {},
+      status: 'running',
+      round: data?.round
+    });
+  } else if (event === 'tool_result') {
+    const tool = (run.toolCalls || []).find((item) => item.id === data?.id);
+    if (tool) {
+      tool.status = data?.status || 'done';
+      tool.result = data?.result || '';
+      tool.duration = data?.duration;
+    }
+  } else if (event === 'file') {
+    run.files = Array.isArray(run.files) ? run.files : [];
+    run.files.push(data);
+  } else if (event === 'warning') {
+    run.warnings = Array.isArray(run.warnings) ? run.warnings : [];
+    run.warnings.push(data?.message || '');
+  } else if (event === 'error') {
+    run.error = data?.message || '生成失败';
+  }
+  const important = event === 'tool_result' || event === 'file' || event === 'error' || event === 'done';
+  const due = Date.now() - (run.lastCheckpointAt || 0) > 1200;
+  if (important || due) {
+    run.lastCheckpointAt = Date.now();
+    saveRunCheckpoint(run);
+  }
 }
 
 function pushChatEvent(run, event, data) {
   const item = { seq: run.seq += 1, event, data };
   run.events.push(item);
+  if (run.events.length > EVENT_CAP) run.events.splice(0, run.events.length - EVENT_CAP);
+  if (event === 'meta' && data?.title) run.title = data.title;
+  observeRunEvent(run, event, data);
   for (const sub of [...run.subscribers]) {
     try { sub.send(event, data); } catch { run.subscribers.delete(sub); }
   }
@@ -117,6 +223,11 @@ async function executeChatRun(run) {
     }
   } finally {
     run.finishedAt = Date.now();
+    if (run.status === 'done') {
+      removeRunCheckpoint(run.conversationId);
+    } else {
+      saveRunCheckpoint({ ...run, status: 'interrupted' });
+    }
     for (const sub of [...run.subscribers]) {
       try { sub.end(); } catch { /* noop */ }
     }
@@ -140,36 +251,58 @@ function stopChatRunById(id) {
 
 ensureDirs();
 
-const server = http.createServer(async (req, res) => {
-  const started = Date.now();
-  let url;
-  try {
-    url = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
-  } catch {
-    res.writeHead(400); res.end('Bad Request'); return;
-  }
+let server = null;
 
-  if (!url.pathname.startsWith('/api/')) {
-    serveStatic(req, res, url);
-    return;
-  }
+function createServer() {
+  return http.createServer(async (req, res) => {
+    const started = Date.now();
+    let url;
+    try {
+      url = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
+    } catch {
+      res.writeHead(400); res.end('Bad Request'); return;
+    }
 
-  try {
-    await handleApi(req, res, url);
-  } catch (err) {
-    if (res.headersSent) {
-      try { res.end(); } catch { /* noop */ }
+    // Token bootstrap: open /?token=... once, then keep it in an HttpOnly cookie.
+    if (AUTH_TOKEN && url.pathname === '/' && url.searchParams.get('token')) {
+      if (!isAuthorized(req, url)) {
+        res.writeHead(401); res.end('Unauthorized'); return;
+      }
+      res.writeHead(302, {
+        'set-cookie': `cuti_token=${encodeURIComponent(AUTH_TOKEN)}; Path=/; HttpOnly; SameSite=Strict`,
+        location: '/'
+      });
+      res.end();
       return;
     }
-    const status = err.status || 500;
-    if (status >= 500) console.error('[Cuti] API error:', err);
-    sendJson(res, status, { error: err.message || '服务器错误' });
-  } finally {
-    if (process.env.CUTI_LOG === '1') {
-      console.log(`[api] ${req.method} ${url.pathname} ${Date.now() - started}ms`);
+
+    if (AUTH_TOKEN && url.pathname.startsWith('/api/') && url.pathname !== '/api/health' && !isAuthorized(req, url)) {
+      sendJson(res, 401, { error: 'Unauthorized' });
+      return;
     }
-  }
-});
+
+    if (!url.pathname.startsWith('/api/')) {
+      serveStatic(req, res, url);
+      return;
+    }
+
+    try {
+      await handleApi(req, res, url);
+    } catch (err) {
+      if (res.headersSent) {
+        try { res.end(); } catch { /* noop */ }
+        return;
+      }
+      const status = err.status || 500;
+      if (status >= 500) console.error('[Cuti] API error:', err);
+      sendJson(res, status, { error: err.message || '服务器错误' });
+    } finally {
+      if (process.env.CUTI_LOG === '1') {
+        console.log(`[api] ${req.method} ${url.pathname} ${Date.now() - started}ms`);
+      }
+    }
+  });
+}
 
 /* ---------------------------------- static --------------------------------- */
 
@@ -255,7 +388,10 @@ async function handleApi(req, res, url) {
         workspaceRoot: settings.workspaceRoot,
         studio: path.join(settings.workspaceRoot, STUDIO_DIR_NAME)
       },
-      platform: process.platform
+      platform: process.platform,
+      runtime: runtimeInfo(),
+      recoverableRuns: recoverableSummaries(),
+      memory: systemMemory()
     });
     return;
   }
@@ -354,7 +490,7 @@ async function handleApi(req, res, url) {
     const id = decodeURIComponent(uploadMatch[1]);
     const conversation = getConversation(id);
     if (!conversation) throw httpError(404, '对话不存在');
-    const body = await readJsonBody(req, 40 * 1024 * 1024);
+    const body = await readJsonBody(req, Math.ceil(maxUploadBytes(getSettings()) * 1.5) + 2 * 1024 * 1024);
     const attachment = saveUpload(conversation, body);
     sendJson(res, 200, { attachment });
     return;
@@ -448,15 +584,17 @@ async function handleApi(req, res, url) {
   }
 
   if (method === 'GET' && pathname === '/api/storage') {
-    sendJson(res, 200, storageSummary());
+    sendJson(res, 200, await storageSummary({ force: searchParams.get('force') === '1' }));
     return;
   }
 
   if (method === 'POST' && pathname === '/api/storage/clean') {
     const body = await readJsonBody(req);
-    const scope = ['cache', 'history', 'all'].includes(body.scope) ? body.scope : 'cache';
-    const before = storageSummary();
-    if (scope === 'history' || scope === 'all') {
+    const scopes = ['cache', 'history', 'all', 'studio', 'uploads', 'runs', 'webview'];
+    const scope = scopes.includes(body.scope) ? body.scope : 'cache';
+    const settings = getSettings();
+    const before = await storageSummary({ force: true });
+    if (scope === 'history') {
       // 先中止所有后台生成，避免清理后又被写回。
       for (const run of chatRuns.values()) {
         run.userStopped = true;
@@ -465,18 +603,99 @@ async function handleApi(req, res, url) {
       await new Promise((resolve) => setTimeout(resolve, 350));
       clearAllConversations();
     }
-    let removed = { workspaces: 0, files: 0, tempDirs: 0 };
-    if (scope === 'cache' || scope === 'all') {
-      removed = cleanWorkspaceCache();
+    const removed = {
+      workspaces: 0, files: 0, dirs: 0, bytes: 0, tempFiles: 0, tempBytes: 0, scope
+    };
+    const merge = (result) => {
+      if (!result) return;
+      for (const key of ['workspaces', 'files', 'dirs', 'bytes', 'tempFiles', 'tempBytes']) {
+        removed[key] = (removed[key] || 0) + (Number(result[key]) || 0);
+      }
+    };
+    if (scope === 'cache' || scope === 'all') merge(await cleanCache());
+    if (scope === 'studio' || scope === 'all') {
+      merge(await cleanOldArtifacts('studio', Number(body.days) || settings.mobile?.retention?.studioDays || 60));
     }
-    const after = storageSummary();
+    if (scope === 'uploads' || scope === 'all') {
+      merge(await cleanOldArtifacts('uploads', Number(body.days) || settings.mobile?.retention?.workspaceDays || 30));
+    }
+    if (scope === 'runs' || scope === 'all') {
+      merge(await cleanOldArtifacts('runs', Number(body.days) || 7));
+    }
+    const after = await storageSummary({ force: true });
     sendJson(res, 200, {
       ok: true,
       scope,
       freedBytes: Math.max(0, before.totalBytes - after.totalBytes),
       removed,
+      native: scope === 'webview' ? { required: true } : undefined,
       storage: after
     });
+    return;
+  }
+
+  if (method === 'GET' && pathname === '/api/memory') {
+    const memory = systemMemory();
+    const runs = [...chatRuns.values()];
+    const running = runs.filter((run) => run.status === 'running');
+    sendJson(res, 200, {
+      ...memory,
+      heapLimitMB: memory.heapLimit
+        ? Math.min(
+          Math.round(memory.heapLimit / 1024 / 1024),
+          RUNTIME.heapMB || Number.MAX_SAFE_INTEGER
+        )
+        : RUNTIME.heapMB || null,
+      activeRuns: running.length,
+      trackedRuns: runs.length,
+      sseClients: runs.reduce((total, run) => total + run.subscribers.size, 0),
+      bufferedEvents: runs.reduce((total, run) => total + run.events.length, 0),
+      eventCap: EVENT_CAP,
+      lowMemoryMode: Boolean(getSettings().mobile?.lowMemoryMode)
+    });
+    return;
+  }
+
+  if (method === 'POST' && pathname === '/api/memory/trim') {
+    const body = await readJsonBody(req);
+    const before = systemMemory();
+    const keepRunning = body.keepRunning !== false;
+    for (const [id, run] of [...chatRuns.entries()]) {
+      if (keepRunning && run.status === 'running') {
+        run.events = run.events.slice(-200);
+        continue;
+      }
+      if (run.status === 'running') {
+        run.userStopped = true;
+        try { run.controller.abort(); } catch { /* ignore */ }
+      }
+      chatRuns.delete(id);
+    }
+    clearStorageCache();
+    if (typeof globalThis.gc === 'function') {
+      try { globalThis.gc(); } catch { /* ignore */ }
+    }
+    const after = systemMemory();
+    sendJson(res, 200, {
+      ok: true,
+      before,
+      after,
+      freedBytes: Math.max(0, before.rss - after.rss),
+      storageCacheCleared: true,
+      native: { trimWebView: true }
+    });
+    return;
+  }
+
+  if (method === 'GET' && pathname === '/api/chat/recoverable') {
+    sendJson(res, 200, { items: listRecoverableRuns() });
+    return;
+  }
+
+  const recoverMatch = pathname.match(/^\/api\/chat\/recoverable\/([^/]+)$/);
+  if (recoverMatch && method === 'DELETE') {
+    dismissRunCheckpoint(decodeURIComponent(recoverMatch[1]));
+    sendJson(res, 200, { ok: true });
     return;
   }
 
@@ -1110,165 +1329,6 @@ function httpError(status, message) {
   return err;
 }
 
-function dirStats(dir) {
-  let bytes = 0;
-  let files = 0;
-  const stack = [dir];
-  while (stack.length) {
-    const current = stack.pop();
-    let entries;
-    try { entries = fs.readdirSync(current, { withFileTypes: true }); } catch { continue; }
-    for (const entry of entries) {
-      const abs = path.join(current, entry.name);
-      if (entry.isDirectory()) {
-        stack.push(abs);
-      } else if (entry.isFile()) {
-        try {
-          bytes += fs.statSync(abs).size;
-          files += 1;
-        } catch { /* ignore unreadable files */ }
-      }
-    }
-  }
-  return { bytes, files };
-}
-
-function fileBytes(file) {
-  try { return fs.statSync(file).size; } catch { return 0; }
-}
-
-function conversationIndexIds() {
-  try {
-    const index = JSON.parse(fs.readFileSync(path.join(DATA_DIR, 'conversations.json'), 'utf8'));
-    return new Set((Array.isArray(index.items) ? index.items : []).map((item) => item.id).filter(Boolean));
-  } catch {
-    return new Set();
-  }
-}
-
-function storageSummary() {
-  const settings = getSettings();
-  const workspaceRoot = settings.workspaceRoot;
-  const conversationFiles = dirStats(CONVERSATIONS_DIR);
-  const historyBytes = conversationFiles.bytes + fileBytes(path.join(DATA_DIR, 'conversations.json'));
-  const studioStats = dirStats(path.join(workspaceRoot, STUDIO_DIR_NAME));
-  const deckStats = dirStats(DECKS_DIR);
-  const researchStats = dirStats(RESEARCH_DIR);
-  const workspaceStats = dirStats(workspaceRoot);
-  const activeIds = conversationIndexIds();
-  let orphanWorkspaces = 0;
-  let orphanBytes = 0;
-  const candidates = [];
-  try {
-    for (const entry of fs.readdirSync(workspaceRoot, { withFileTypes: true })) {
-      if (!entry.isDirectory() || entry.name === STUDIO_DIR_NAME || entry.name.startsWith('.')) continue;
-      const dir = path.join(workspaceRoot, entry.name);
-      const metaFile = path.join(dir, '.cuti.json');
-      if (!fs.existsSync(metaFile)) continue;
-      let meta = null;
-      try { meta = JSON.parse(fs.readFileSync(metaFile, 'utf8')); } catch { /* ignore */ }
-      const conversationId = String(meta?.conversationId || '');
-      if (!conversationId || !activeIds.has(conversationId)) {
-        orphanWorkspaces += 1;
-        orphanBytes += dirStats(dir).bytes;
-      }
-      candidates.push(dir);
-    }
-  } catch { /* workspace may not exist yet */ }
-
-  const workspaceBytes = Math.max(0, workspaceStats.bytes - studioStats.bytes);
-  const artifactBytes = studioStats.bytes + deckStats.bytes + researchStats.bytes;
-  return {
-    dataDir: DATA_DIR,
-    workspaceRoot,
-    totalBytes: historyBytes + workspaceStats.bytes + deckStats.bytes + researchStats.bytes,
-    history: {
-      bytes: historyBytes,
-      conversations: activeIds.size,
-      files: conversationFiles.files
-    },
-    workspaces: {
-      bytes: workspaceBytes,
-      files: Math.max(0, workspaceStats.files - studioStats.files),
-      count: candidates.length,
-      orphanCount: orphanWorkspaces,
-      orphanBytes
-    },
-    studio: {
-      bytes: artifactBytes,
-      files: studioStats.files + deckStats.files + researchStats.files
-    }
-  };
-}
-
-function cleanWorkspaceCache() {
-  const settings = getSettings();
-  const workspaceRoot = settings.workspaceRoot;
-  const activeIds = conversationIndexIds();
-  let workspaces = 0;
-  let files = 0;
-  let tempDirs = 0;
-
-  // 1) 删除对话索引中已不存在的孤立工作区（只处理带 .cuti.json 的目录）。
-  try {
-    for (const entry of fs.readdirSync(workspaceRoot, { withFileTypes: true })) {
-      if (!entry.isDirectory() || entry.name === STUDIO_DIR_NAME || entry.name.startsWith('.')) continue;
-      const dir = path.join(workspaceRoot, entry.name);
-      const metaFile = path.join(dir, '.cuti.json');
-      if (!fs.existsSync(metaFile)) continue;
-      let meta = null;
-      try { meta = JSON.parse(fs.readFileSync(metaFile, 'utf8')); } catch { /* ignore */ }
-      const conversationId = String(meta?.conversationId || '');
-      if (conversationId && activeIds.has(conversationId)) continue;
-      const stats = dirStats(dir);
-      try {
-        fs.rmSync(dir, { recursive: true, force: true });
-        workspaces += 1;
-        files += stats.files;
-      } catch { /* keep going */ }
-    }
-  } catch { /* workspace may not exist */ }
-
-  // 2) 删除没有索引记录的会话缓存文件。
-  try {
-    for (const file of fs.readdirSync(CONVERSATIONS_DIR)) {
-      if (!file.endsWith('.json')) continue;
-      const id = file.replace(/\.json$/i, '');
-      if (activeIds.has(id)) continue;
-      try {
-        fs.rmSync(path.join(CONVERSATIONS_DIR, file), { force: true });
-        files += 1;
-      } catch { /* keep going */ }
-    }
-  } catch { /* ignore */ }
-
-  // 3) 清理工作区中的临时目录（Python/测试/工具的中间产物）。
-  const tempNames = new Set(['.cuti-tmp', '__pycache__', '.pytest_cache']);
-  const stack = [workspaceRoot];
-  while (stack.length) {
-    const current = stack.pop();
-    let entries;
-    try { entries = fs.readdirSync(current, { withFileTypes: true }); } catch { continue; }
-    for (const entry of entries) {
-      if (!entry.isDirectory()) continue;
-      if (['node_modules', '.git', '.venv', 'venv'].includes(entry.name)) continue;
-      const abs = path.join(current, entry.name);
-      if (tempNames.has(entry.name)) {
-        const stats = dirStats(abs);
-        try {
-          fs.rmSync(abs, { recursive: true, force: true });
-          tempDirs += 1;
-          files += stats.files;
-        } catch { /* keep going */ }
-        continue;
-      }
-      stack.push(abs);
-    }
-  }
-
-  return { workspaces, files, tempDirs };
-}
-
 function pluginPayload() {
   const data = getPluginsData();
   const custom = data.customSkills.map((skill) => ({
@@ -1280,9 +1340,17 @@ function pluginPayload() {
     authOptional: true
   }));
   const installedPresets = new Set(data.mcpServers.map((server) => server.presetId).filter(Boolean));
+  const mobileBlockedIds = new Set(['officecli', 'ppt-master']);
   const builtIn = CATALOG
     .filter((item) => !(item.kind === 'mcp' && !item.serverId && installedPresets.has(item.id)))
-    .map((item) => ({ ...item, ...logoFields(item) }));
+    .map((item) => ({
+      ...item,
+      ...logoFields(item),
+      mobileAvailable: !(RUNTIME.embedded && (mobileBlockedIds.has(item.id) || item.kind === 'mcp')),
+      ...(RUNTIME.embedded && item.id === 'code-interpreter'
+        ? { description: '在 Android 内置运行时执行 JavaScript 与内置 sh 子集命令（无 child_process / Python）。' }
+        : {})
+    }));
   const customSkillItems = custom.map((skill) => ({ ...skill, ...logoFields(skill) }));
   const mcpItems = data.mcpServers.map((server) => {
     const preset = CATALOG.find((entry) => entry.id === server.presetId);
@@ -1419,7 +1487,8 @@ function saveUpload(conversation, body) {
   } else {
     throw httpError(400, '无效的附件数据');
   }
-  if (buffer.length > 20 * 1024 * 1024) throw httpError(413, '附件超过 20MB');
+  const uploadLimit = maxUploadBytes(getSettings());
+  if (buffer.length > uploadLimit) throw httpError(413, `附件超过 ${Math.round(uploadLimit / 1024 / 1024)}MB`);
   const ext = path.extname(name);
   const fileName = `${Date.now().toString(36)}-${name}${ext ? '' : extFromMime(mime)}`;
   const rel = `uploads/${fileName}`;
@@ -1451,19 +1520,52 @@ function extFromMime(mime) {
 
 function openFolder(dir) {
   fs.mkdirSync(dir, { recursive: true });
+  if (RUNTIME.termux) {
+    spawnDetached('termux-open', [dir]);
+    return;
+  }
+  if (isMobileRuntime()) return;
   if (process.platform === 'win32') {
-    spawn('explorer.exe', [dir], { detached: true, stdio: 'ignore', windowsHide: true }).unref();
+    spawnDetached('explorer.exe', [dir], { windowsHide: true });
   } else if (process.platform === 'darwin') {
-    spawn('open', [dir], { detached: true, stdio: 'ignore' }).unref();
+    spawnDetached('open', [dir]);
   } else {
-    spawn('xdg-open', [dir], { detached: true, stdio: 'ignore' }).unref();
+    spawnDetached('xdg-open', [dir]);
   }
 }
 
 /* ---------------------------------- start ---------------------------------- */
 
-server.listen(PORT, HOST, () => {
-  const url = `http://${HOST === '0.0.0.0' ? '127.0.0.1' : HOST}:${PORT}`;
+let schedulerStarted = false;
+
+export async function startServer({ port = PORT, host = HOST, openBrowser } = {}) {
+  if (server) return { server, port: server.address()?.port || port, url: '', token: AUTH_TOKEN };
+
+  markRunningAsInterrupted();
+  cleanupOldCheckpoints(7);
+  server = createServer();
+
+  await new Promise((resolve, reject) => {
+    const onError = (err) => {
+      server.off('listening', onListening);
+      reject(err);
+    };
+    const onListening = () => {
+      server.off('error', onError);
+      resolve();
+    };
+    server.once('error', onError);
+    server.once('listening', onListening);
+    server.listen(port, host);
+  });
+
+  server.on('error', (err) => {
+    console.error('[Cuti] HTTP server error:', err.message || err);
+  });
+  const actualPort = server.address()?.port || port;
+  const displayHost = host === '0.0.0.0' ? '127.0.0.1' : host;
+  const url = `http://${displayHost}:${actualPort}`;
+  const openUrl = AUTH_TOKEN ? `${url}/?token=${AUTH_TOKEN}` : url;
   const settings = getSettings();
   console.log('');
   console.log('  ██████╗██╗   ██╗████████╗██╗');
@@ -1473,45 +1575,73 @@ server.listen(PORT, HOST, () => {
   console.log('  ╚██████╗╚██████╔╝   ██║   ██║');
   console.log('   ╚═════╝ ╚═════╝    ╚═╝   ╚═╝   CutiAIBrowser ' + VERSION);
   console.log('');
-  console.log(`  → 打开：${url}`);
+  console.log(`  → 打开：${openUrl}`);
+  console.log(`  → 运行时：${runtimeInfo().label}`);
   console.log(`  → 数据：${DATA_DIR}`);
   console.log(`  → 工作区：${settings.workspaceRoot}`);
+  if (AUTH_TOKEN) console.log('  → 已启用本机访问令牌；请使用上面的完整链接打开。');
   console.log('  → 按 Ctrl+C 停止');
   console.log('');
-  startScheduler();
 
-  if (process.env.CUTI_NO_OPEN !== '1' && process.env.NODE_ENV !== 'test') {
+  if (!schedulerStarted) {
+    schedulerStarted = true;
+    startScheduler();
+  }
+  applyRetention().catch((err) => console.error('[Cuti] retention failed:', err.message));
+
+  const shouldOpen = openBrowser !== undefined
+    ? Boolean(openBrowser)
+    : process.env.CUTI_NO_OPEN !== '1' && !isMobileRuntime() && process.env.NODE_ENV !== 'test';
+  if (shouldOpen) {
     setTimeout(() => {
-      try {
-        if (process.platform === 'win32') {
-          spawn('cmd.exe', ['/c', 'start', '', url], { detached: true, stdio: 'ignore', windowsHide: true }).unref();
-        } else if (process.platform === 'darwin') {
-          spawn('open', [url], { detached: true, stdio: 'ignore' }).unref();
-        }
-      } catch { /* noop */ }
+      if (process.platform === 'win32') {
+        spawnDetached('cmd.exe', ['/c', 'start', '', openUrl], { windowsHide: true });
+      } else if (process.platform === 'darwin') {
+        spawnDetached('open', [openUrl]);
+      }
     }, 600);
   }
-});
 
-server.on('error', (err) => {
-  if (err.code === 'EADDRINUSE') {
-    console.error(`\n[Cuti] 端口 ${PORT} 已被占用。请设置 PORT 环境变量后重启，例如：`);
-    console.error(`  Windows PowerShell:  $env:PORT=3211; npm start`);
-    process.exit(1);
-  }
-  throw err;
-});
+  return { server, port: actualPort, url, openUrl, token: AUTH_TOKEN };
+}
 
-function shutdown() {
-  console.log('\n[Cuti] 正在退出…');
-  // 先中止进行中的对话，让 runChat 把已生成的部分保存下来。
+export async function stopServer() {
   for (const run of chatRuns.values()) {
     run.userStopped = true;
     try { run.controller.abort(); } catch { /* noop */ }
+    saveRunCheckpoint({ ...run, status: 'interrupted' });
   }
   disposeAll();
-  server.close(() => process.exit(0));
-  setTimeout(() => process.exit(0), 1500).unref();
+  if (!server) return;
+  const current = server;
+  server = null;
+  try { current.closeAllConnections?.(); } catch { /* ignore */ }
+  await new Promise((resolve) => {
+    const timer = setTimeout(resolve, 1200);
+    timer.unref?.();
+    current.close(() => {
+      clearTimeout(timer);
+      resolve();
+    });
+  });
 }
-process.on('SIGINT', shutdown);
-process.on('SIGTERM', shutdown);
+
+function shutdown() {
+  console.log('\n[Cuti] 正在退出…');
+  stopServer().finally(() => process.exit(0));
+}
+
+const isMain = process.argv[1] && path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url));
+if (isMain) {
+  startServer().catch((err) => {
+    if (err.code === 'EADDRINUSE') {
+      console.error(`\n[Cuti] 端口 ${PORT} 已被占用。请设置 PORT 环境变量后重启，例如：`);
+      console.error('  Windows PowerShell:  $env:PORT=3211; npm start');
+    } else {
+      console.error('[Cuti] 启动失败:', err);
+    }
+    process.exit(1);
+  });
+  process.on('SIGINT', shutdown);
+  process.on('SIGTERM', shutdown);
+}

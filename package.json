@@ -7,6 +7,8 @@
   "scripts": {
     "start": "node server.js",
     "dev": "node --watch server.js",
+    "mobile": "node mobile/main.js",
+    "mobile:install": "bash scripts/mobile-install.sh",
     "skills:install": "node scripts/install-skills.js"
   },
   "engines": {

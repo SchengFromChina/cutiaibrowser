@@ -570,6 +570,7 @@ export async function mountPlugins(ctx) {
   function statusOf(item) {
     const enabled = state.plugins?.enabled?.[item.id] !== false;
     if (!enabled) return { label: '已停用', cls: 'off' };
+    if (item.mobileAvailable === false) return { label: '移动端不可用', cls: 'off' };
     if (item.kind === 'mcp' && !item.serverId) return { label: '待添加', cls: 'needs-config' };
     if (state.plugins?.configured?.[item.id] === false) return { label: '需配置', cls: 'needs-config' };
     if (item.kind === 'mcp' && item.serverId) return { label: '已连接', cls: 'ready' };

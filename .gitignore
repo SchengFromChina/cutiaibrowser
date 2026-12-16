@@ -4,6 +4,17 @@ workspaces/
 scratch/
 .playwright-mcp/
 .env
+.env.mobile
 *.log
+*.apk
+*.aab
+.auth-token
+mobile-server.json
+mobile/app/node_modules/
+mobile/app/www/
+mobile/app/dist/
+mobile/app/android/.gradle/
+mobile/app/android/app/build/
+mobile/app/android/local.properties
 .DS_Store
 Thumbs.db

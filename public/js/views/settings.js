@@ -34,6 +34,7 @@ export async function mountSettings(ctx) {
         <button class="active" data-goto="settings-api">API</button>
         <button data-goto="settings-workspace">工作区</button>
         <button data-goto="settings-storage">存储</button>
+        <button data-goto="settings-mobile">移动端</button>
         <button data-goto="settings-interface">界面</button>
         <button data-goto="settings-notifications">通知</button>
         <button data-goto="settings-context">上下文</button>
@@ -126,6 +127,73 @@ export async function mountSettings(ctx) {
               <button class="btn btn-ochre btn-sm" id="storage-clear-history">清空聊天记录</button>
             </div>
           </div>
+        </section>
+
+        <section class="settings-section" id="settings-mobile">
+          <div class="settings-section-head">
+            <div><h2>移动端</h2></div>
+            <span class="mobile-runtime-chip ${state.bootstrap?.runtime?.android ? '' : 'warn'}" id="mobile-runtime-chip">
+              <span class="dot"></span>${esc(state.bootstrap?.runtime?.label || '本机')}
+            </span>
+          </div>
+          <p class="mini" style="margin-top:-8px">后台运行、存储保留策略与内存上限。手机上建议保持低内存模式；清理不会删除当前对话。</p>
+          <div class="storage-grid" id="memory-stats">
+            <div class="storage-cell"><div class="storage-label">正在读取内存</div><div class="storage-value">—</div></div>
+          </div>
+          <div class="form-actions mt-8">
+            <button class="btn btn-ghost btn-sm" id="refresh-memory">${icon('refresh', 14)}刷新内存</button>
+            <button class="btn btn-outline btn-sm" id="trim-memory">${icon('sparkles', 14)}释放内存</button>
+          </div>
+
+          <div class="toggle-row mt-16">
+            <div class="toggle-copy">
+              <div class="toggle-title">低内存模式</div>
+              <div class="toggle-desc">更小的上下文窗口、更少的并行工具与更短的缓存保留；适合 4–6GB 内存手机。</div>
+            </div>
+            <button class="switch ${settings.mobile?.lowMemoryMode !== false ? 'on' : ''}" id="mobile-low-memory" role="switch" aria-checked="${settings.mobile?.lowMemoryMode !== false}"></button>
+          </div>
+          <div class="toggle-row">
+            <div class="toggle-copy">
+              <div class="toggle-title">移动端命令保护</div>
+              <div class="toggle-desc">拦截删除主目录、格式化磁盘、远程脚本管道执行等高风险命令；路径仍限制在当前工作区。</div>
+            </div>
+            <button class="switch ${settings.mobile?.commandConfirm !== false ? 'on' : ''}" id="mobile-command-confirm" role="switch" aria-checked="${settings.mobile?.commandConfirm !== false}"></button>
+          </div>
+          <div class="toggle-row">
+            <div class="toggle-copy">
+              <div class="toggle-title">允许命令联网</div>
+              <div class="toggle-desc">关闭后 run_command 中的 curl/fetch 会被拒绝；AI API、搜索和网页阅读不受影响。</div>
+            </div>
+            <button class="switch ${settings.mobile?.allowNetwork !== false ? 'on' : ''}" id="mobile-allow-network" role="switch" aria-checked="${settings.mobile?.allowNetwork !== false}"></button>
+          </div>
+
+          <div class="form-grid mt-16">
+            <label class="field"><span class="field-label">上传上限（MB）</span>
+              <input class="input" id="mobile-max-upload" type="number" min="1" max="100" value="${Number(settings.mobile?.maxUploadMB) || 8}" />
+            </label>
+            <label class="field"><span class="field-label">创作产物保留（天）</span>
+              <input class="input" id="mobile-studio-days" type="number" min="0" max="3650" value="${Number(settings.mobile?.retention?.studioDays) || 0}" />
+            </label>
+            <label class="field"><span class="field-label">总占用上限（MB，0=不限）</span>
+              <input class="input" id="mobile-max-total" type="number" min="0" max="1048576" value="${Number(settings.mobile?.retention?.maxTotalMB) || 0}" />
+            </label>
+            <label class="field"><span class="field-label">工作区 uploads 保留（天）</span>
+              <input class="input" id="mobile-upload-days" type="number" min="0" max="3650" value="${Number(settings.mobile?.retention?.workspaceDays) || 0}" />
+            </label>
+          </div>
+          <div class="toggle-row mt-8">
+            <div class="toggle-copy">
+              <div class="toggle-title">自动清理旧产物</div>
+              <div class="toggle-desc">启动时按上面的保留天数清理 Studio 产物、旧 uploads 与孤立缓存；不删除对话和当前工作区。</div>
+            </div>
+            <button class="switch ${settings.mobile?.retention?.autoClean !== true ? '' : 'on'}" id="mobile-auto-clean" role="switch" aria-checked="${settings.mobile?.retention?.autoClean === true}"></button>
+          </div>
+          <div class="form-actions mt-8">
+            <button class="btn btn-outline btn-sm" id="mobile-clean-studio">清理旧 Studio 产物</button>
+            <button class="btn btn-outline btn-sm" id="mobile-clean-uploads">清理旧 uploads</button>
+          </div>
+          <p class="mini mt-8" id="mobile-storage-device"></p>
+          <p class="mini mt-8">后台运行需要 Android 前台服务与通知权限；如果系统仍杀掉进程，请在系统设置中允许本应用/ Termux 不受电池优化限制。</p>
         </section>
 
         <section class="settings-section" id="settings-interface">
@@ -317,6 +385,14 @@ export async function mountSettings(ctx) {
     updateDirty();
   }));
 
+  document.querySelectorAll('#mobile-low-memory, #mobile-command-confirm, #mobile-allow-network, #mobile-auto-clean').forEach((btn) => btn.addEventListener('click', () => {
+    const next = !btn.classList.contains('on');
+    btn.classList.toggle('on', next);
+    btn.setAttribute('aria-checked', String(next));
+    dirty = true;
+    updateDirty();
+  }));
+
   document.querySelectorAll('#context-thinking button').forEach((btn) => btn.addEventListener('click', () => {
     settings.context = settings.context || {};
     settings.context.thinking = btn.dataset.thinking;
@@ -392,7 +468,7 @@ export async function mountSettings(ctx) {
   let storage = null;
   async function refreshStorage() {
     try {
-      storage = await api('/api/storage');
+      storage = await api('/api/storage?force=1');
       renderStorage();
     } catch (err) {
       const root = document.getElementById('storage-stats');
@@ -407,7 +483,8 @@ export async function mountSettings(ctx) {
       ['聊天记录', storage.history?.bytes, `${fmtNumber(storage.history?.conversations)} 个对话`],
       ['对话工作区', storage.workspaces?.bytes, `${fmtNumber(storage.workspaces?.count)} 个工作区 · ${fmtNumber(storage.workspaces?.files)} 个文件`],
       ['创作产物', storage.studio?.bytes, `${fmtNumber(storage.studio?.files)} 个文件`],
-      ['可清理缓存', storage.workspaces?.orphanBytes, `${fmtNumber(storage.workspaces?.orphanCount)} 个残留工作区`]
+      ['可清理缓存', storage.workspaces?.orphanBytes, `${fmtNumber(storage.workspaces?.orphanCount)} 个残留工作区`],
+      ['断点记录', storage.runs?.bytes, `${fmtNumber(storage.runs?.files)} 个文件`]
     ];
     root.innerHTML = cells.map(([label, bytes, note]) => `
       <div class="storage-cell">
@@ -421,6 +498,39 @@ export async function mountSettings(ctx) {
     if (cacheDesc) {
       cacheDesc.textContent = `删除已删除对话的残留工作区、无效会话缓存和临时目录，本次预计可释放 ${fmtBytes(storage.workspaces?.orphanBytes)}。不影响当前对话。`;
     }
+    const deviceEl = document.getElementById('mobile-storage-device');
+    if (deviceEl && storage.device) {
+      deviceEl.textContent = `设备存储：剩余 ${fmtBytes(storage.device.freeBytes)} / 共 ${fmtBytes(storage.device.totalBytes)}；应用占用 ${fmtBytes(storage.totalBytes)}。`;
+    }
+  }
+
+  let memory = null;
+  async function refreshMemory() {
+    try {
+      memory = await api('/api/memory');
+      renderMemory();
+    } catch (err) {
+      const root = document.getElementById('memory-stats');
+      if (root) root.innerHTML = `<div class="storage-cell"><div class="storage-label">读取失败</div><div class="storage-value">${esc(err.message)}</div></div>`;
+    }
+  }
+
+  function renderMemory() {
+    const root = document.getElementById('memory-stats');
+    if (!root || !memory) return;
+    const heapPercent = memory.heapLimitMB ? Math.round((memory.heapUsed / (memory.heapLimitMB * 1024 * 1024)) * 100) : 0;
+    const cells = [
+      ['Node 内存', fmtBytes(memory.rss), `堆 ${fmtBytes(memory.heapUsed)} / ${memory.heapLimitMB ? `${memory.heapLimitMB} MB` : '—'}（${heapPercent}%）`],
+      ['活跃生成', `${fmtNumber(memory.activeRuns)} 个`, `${fmtNumber(memory.sseClients)} 个连接 · ${fmtNumber(memory.bufferedEvents)} 条缓冲事件`],
+      ['设备内存', memory.freeSystemMem ? fmtBytes(memory.freeSystemMem) : '—', memory.totalSystemMem ? `共 ${fmtBytes(memory.totalSystemMem)}` : '系统内存'],
+      ['低内存模式', memory.lowMemoryMode ? '已开启' : '已关闭', `事件上限 ${fmtNumber(memory.eventCap)} 条`]
+    ];
+    root.innerHTML = cells.map(([label, value, note]) => `
+      <div class="storage-cell">
+        <div class="storage-label">${esc(label)}</div>
+        <div class="storage-value">${esc(value)}</div>
+        <div class="storage-note">${esc(note)}</div>
+      </div>`).join('');
   }
 
   document.getElementById('refresh-storage')?.addEventListener('click', refreshStorage);
@@ -472,6 +582,49 @@ export async function mountSettings(ctx) {
   });
 
   refreshStorage();
+  refreshMemory();
+
+  document.getElementById('refresh-memory')?.addEventListener('click', refreshMemory);
+
+  document.getElementById('trim-memory')?.addEventListener('click', async () => {
+    const btn = document.getElementById('trim-memory');
+    if (btn) btn.disabled = true;
+    try {
+      const data = await api('/api/memory/trim', { method: 'POST', body: { keepRunning: true } });
+      memory = await api('/api/memory');
+      renderMemory();
+      toast(`内存已整理，释放约 ${fmtBytes(data.freedBytes || 0)}`, { type: 'success' });
+    } catch (err) {
+      toast(`整理失败：${err.message}`, { type: 'error' });
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  });
+
+  async function cleanMobileArtifacts(scope, daysId) {
+    const days = Number(document.getElementById(daysId)?.value) || 0;
+    if (!days) {
+      toast('请先填写保留天数（0 表示不清理）', { type: 'default' });
+      return;
+    }
+    const ok = await confirmDialog({
+      title: '清理旧文件',
+      message: `将删除超过 ${days} 天的${scope === 'studio' ? ' Studio 产物' : '工作区 uploads'}。当前对话与工作区文件不受影响。`,
+      confirmLabel: '清理'
+    });
+    if (!ok) return;
+    try {
+      const data = await api('/api/storage/clean', { method: 'POST', body: { scope, days } });
+      storage = data.storage;
+      renderStorage();
+      toast(`已清理，释放 ${fmtBytes(data.freedBytes || 0)}`, { type: 'success' });
+    } catch (err) {
+      toast(`清理失败：${err.message}`, { type: 'error' });
+    }
+  }
+
+  document.getElementById('mobile-clean-studio')?.addEventListener('click', () => cleanMobileArtifacts('studio', 'mobile-studio-days'));
+  document.getElementById('mobile-clean-uploads')?.addEventListener('click', () => cleanMobileArtifacts('uploads', 'mobile-upload-days'));
 
   document.getElementById('save-open-workspace')?.addEventListener('click', async () => {
     const ok = await saveAll();
@@ -782,6 +935,18 @@ export async function mountSettings(ctx) {
           apiKey: document.getElementById('search-key').value.trim() || settings.search?.apiKey || ''
         },
         notifications: settings.notifications,
+        mobile: {
+          lowMemoryMode: document.getElementById('mobile-low-memory')?.classList.contains('on') ?? settings.mobile?.lowMemoryMode,
+          commandConfirm: document.getElementById('mobile-command-confirm')?.classList.contains('on') ?? settings.mobile?.commandConfirm,
+          allowNetwork: document.getElementById('mobile-allow-network')?.classList.contains('on') ?? settings.mobile?.allowNetwork,
+          maxUploadMB: clamp(Number(document.getElementById('mobile-max-upload').value) || 8, 1, 100),
+          retention: {
+            studioDays: clamp(Number(document.getElementById('mobile-studio-days').value) || 0, 0, 3650),
+            workspaceDays: clamp(Number(document.getElementById('mobile-upload-days').value) || 0, 0, 3650),
+            maxTotalMB: clamp(Number(document.getElementById('mobile-max-total').value) || 0, 0, 1048576),
+            autoClean: document.getElementById('mobile-auto-clean')?.classList.contains('on') ?? settings.mobile?.retention?.autoClean
+          }
+        },
         ui: {
           workGroupCollapsible: Boolean(settings.ui?.workGroupCollapsible),
           theme: normalizeTheme(themePref)
@@ -822,6 +987,7 @@ export async function mountSettings(ctx) {
       document.getElementById('notification-permission').textContent = notificationPermissionText();
       dirty = false;
       updateDirty();
+      refreshMemory();
       window.dispatchEvent(new CustomEvent('cuti:settings-saved'));
       toast('设置已保存', { type: 'success' });
       return true;

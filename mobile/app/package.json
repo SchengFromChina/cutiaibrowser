@@ -1,0 +1,22 @@
+{
+  "name": "cuti-mobile-app",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Cuti mobile shell: Capacitor + embedded Node.js",
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "cap:add": "npx cap add android",
+    "cap:sync": "npm run build && npx cap sync android",
+    "build:apk": "npm run cap:sync && cd android && gradlew.bat assembleDebug -PcutiAbis=arm64-v8a"
+  },
+  "dependencies": {
+    "@capacitor/android": "8.7.1",
+    "@capacitor/core": "8.7.1",
+    "@capawesome/capacitor-nodejs": "0.3.1"
+  },
+  "devDependencies": {
+    "@capacitor/cli": "8.7.1",
+    "esbuild": "0.28.2"
+  }
+}

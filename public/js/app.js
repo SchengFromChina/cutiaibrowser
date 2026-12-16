@@ -73,6 +73,16 @@ async function boot() {
     setTopbar({ left: '' });
     await renderRoute();
     showDigestToast();
+    const recoverable = Array.isArray(data.recoverableRuns) ? data.recoverableRuns : [];
+    if (recoverable.length) {
+      const first = recoverable[0];
+      toast(`上次有 ${recoverable.length} 个任务被系统中断，已保留生成进度。`, {
+        title: '可恢复任务',
+        actionLabel: '查看',
+        onAction: () => navigate(`#/chat/${first.conversationId}`),
+        duration: 10000
+      });
+    }
     startPolling();
   } catch (err) {
     sidebarEl.innerHTML = simpleSidebar();

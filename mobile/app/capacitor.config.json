@@ -1,0 +1,18 @@
+{
+  "appId": "cn.cuti.mobile",
+  "appName": "Cuti",
+  "webDir": "www",
+  "server": {
+    "androidScheme": "http",
+    "allowNavigation": [
+      "127.0.0.1",
+      "localhost"
+    ]
+  },
+  "plugins": {
+    "Nodejs": {
+      "nodeDir": "nodejs",
+      "startMode": "manual"
+    }
+  }
+}

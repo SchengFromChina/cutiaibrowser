@@ -2345,3 +2345,92 @@ html[data-theme="dark"] .hljs-emphasis { color: #c9d1d9; font-style: italic; }
 html[data-theme="dark"] .hljs-strong { color: #c9d1d9; font-weight: 700; }
 html[data-theme="dark"] .hljs-addition { color: #aff5b4; background-color: #033a16; }
 html[data-theme="dark"] .hljs-deletion { color: #ffdcd7; background-color: #67060c; }
+
+/* ==========================================================================
+   Mobile / WebView — safe areas, touch targets, keyboard
+   ========================================================================== */
+
+:root {
+  --safe-top: env(safe-area-inset-top, 0px);
+  --safe-right: env(safe-area-inset-right, 0px);
+  --safe-bottom: env(safe-area-inset-bottom, 0px);
+  --safe-left: env(safe-area-inset-left, 0px);
+}
+
+@supports (padding: env(safe-area-inset-top)) {
+  .app {
+    padding-left: var(--safe-left);
+    padding-right: var(--safe-right);
+  }
+  .sidebar {
+    padding-top: var(--safe-top);
+  }
+  .topbar {
+    padding-top: var(--safe-top);
+    min-height: calc(var(--topbar-height) + var(--safe-top));
+  }
+  .chat-composer-area {
+    padding-bottom: calc(12px + var(--safe-bottom));
+  }
+  .modal-overlay,
+  .file-panel-scrim {
+    padding-bottom: var(--safe-bottom);
+  }
+}
+
+@media (max-width: 760px) {
+  .topbar { min-height: calc(52px + var(--safe-top)); }
+  .view { -webkit-overflow-scrolling: touch; }
+  .btn,
+  .bench-btn,
+  .nav-item,
+  .history-item,
+  .icon-btn {
+    min-height: 42px;
+  }
+  .composer { border-radius: 18px; }
+  .composer textarea,
+  .composer .input {
+    font-size: 16px; /* prevent iOS/Android focus zoom */
+  }
+  .storage-grid { grid-template-columns: 1fr 1fr; }
+  .storage-actions { gap: 12px; }
+  .storage-action { flex-direction: column; align-items: flex-start; gap: 10px; }
+  .settings-nav {
+    position: sticky;
+    top: 0;
+    z-index: 5;
+    display: flex;
+    gap: 8px;
+    overflow-x: auto;
+    padding: 8px 0;
+    background: var(--bg);
+    -webkit-overflow-scrolling: touch;
+  }
+  .settings-nav button { flex: 0 0 auto; min-height: 36px; }
+}
+
+@media (max-width: 420px) {
+  .storage-grid { grid-template-columns: 1fr; }
+}
+
+/* Mobile runtime status chip */
+.mobile-runtime-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 9px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--muted);
+  font-size: 12px;
+  white-space: nowrap;
+}
+.mobile-runtime-chip .dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+.mobile-runtime-chip.warn .dot { background: #d9a441; }

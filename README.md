@@ -195,6 +195,28 @@ $env:CUTI_NO_OPEN="1"; npm start
 > [!NOTE]
 > Base URL 一般填到 `/v1`，不要填完整的 `/chat/completions`。少数中转站使用不同路径，按其文档填写。
 
+### 📱 手机版
+
+手机版可以让 Node.js 直接运行在 Android 上，不连接 PC 或中转服务器，只访问你配置的 AI API：
+
+```bash
+# Termux
+pkg install -y git nodejs-lts
+git clone <仓库地址> ~/cutiaibrowser
+cd ~/cutiaibrowser
+bash scripts/mobile-install.sh
+
+# 或者手动启动
+node mobile/main.js
+```
+
+- 默认数据目录 `~/.cuti/data`，工作区 `/storage/emulated/0/CutiAI/workspaces`；
+- 启动后生成带 token 的本地地址，只监听 `127.0.0.1`；
+- 支持真实 bash / Python / pip / stdio MCP；内置 APK 模式使用进程内 JS + sh 子集命令运行时；
+- 设置 → 移动端可管理存储保留、低内存模式、命令保护和内存释放；
+- APK 工程在 `mobile/app/`，调试包输出到 `mobile/app/dist/Cuti-arm64-debug.apk`；
+- 完整说明见 [docs/mobile.md](docs/mobile.md)。
+
 ---
 
 <a name="providers"></a>
@@ -405,6 +427,8 @@ flowchart LR
 | --- | --- | --- |
 | `PORT` | HTTP 端口 | `3210` |
 | `HOST` | 监听地址 | `127.0.0.1` |
+| `CUTI_AUTH_TOKEN` | 本机访问令牌；手机端自动生成 | — |
+| `CUTI_MOBILE` | 标记移动端运行 | — |
 | `CUTI_NO_OPEN` | 设为 `1` 时不自动打开浏览器 | — |
 | `CUTI_DATA_DIR` | 覆盖 `data` 目录 | `./data` |
 | `CUTI_WORKSPACE_ROOT` | 首次启动的默认工作区根目录 | `./workspaces` |
@@ -447,6 +471,8 @@ data/
 ├─ usage.json           # token 用量
 ├─ conversations.json   # 对话索引（用于无限滚动）
 ├─ conversations/       # 每个对话的消息
+├─ runs/                # 手机断点记录
+├─ tmp/                 # 临时文件（可清理）
 ├─ decks/               # PPT 服务副本
 ├─ research/            # 研究报告服务副本
 └─ tools/               # 按需安装的 OfficeCLI / ppt-master
@@ -481,7 +507,15 @@ server.js                 # HTTP 服务、SSE、静态文件与全部 API
 start.bat                 # Windows 启动脚本：自动探测并注入代理
 scripts/
   proxy-detect.cjs        # 代理探测（环境变量 / 系统代理 / 本机端口）
+  mobile-install.sh       # Termux 安装脚本
+mobile/
+  main.js                 # 手机入口：数据目录、token、随机端口
 lib/
+  runtime.js              # 桌面 / Termux / 内置 Node 能力检测
+  shell.js                # 统一 shell 适配与移动命令入口
+  mobile-commands.js      # 无 child_process 时的进程内 JS/sh 命令运行时
+  storage-manager.js      # 存储统计、清理与保留策略
+  run-checkpoints.js      # 手机断点记录
   agent.js                # OpenAI 兼容流式对话与工具回路
   tools.js                # 核心工具、MCP 工具与插件调度
   mcp.js                  # 极简 MCP stdio JSON-RPC 客户端
