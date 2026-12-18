@@ -926,6 +926,7 @@ html[data-theme="dark"] .cuti-wordmark-svg.is-orbit .cuti-orbit-line { opacity: 
 .chat-top-title .topbar-title { max-width: min(52vw, 620px); }
 .msg { display: flex; gap: 13px; align-items: flex-start; }
 .msg-user { justify-content: flex-end; }
+.msg-user-stack { display: flex; flex-direction: column; align-items: flex-end; max-width: 82%; min-width: 0; }
 .msg-user .bubble {
   background: var(--accent-soft);
   color: var(--ink);
@@ -938,6 +939,35 @@ html[data-theme="dark"] .cuti-wordmark-svg.is-orbit .cuti-orbit-line { opacity: 
   word-break: break-word;
   border-radius: 18px 18px 6px 18px;
 }
+.msg-user-stack .bubble { max-width: 100%; }
+.msg-user-foot { align-self: flex-start; display: flex; align-items: center; gap: 8px; margin-top: 3px; padding-left: 2px; min-height: 24px; }
+.msg-user-tools { display: inline-flex; align-items: center; gap: 1px; }
+.msg-mini-btn, .branch-btn {
+  width: 24px; height: 24px; padding: 0; flex-shrink: 0;
+  display: inline-grid; place-items: center;
+  background: transparent; border: 0; border-radius: 6px;
+  color: var(--muted-2); cursor: pointer;
+  transition: color 120ms ease, background 120ms ease;
+}
+.msg-mini-btn:hover:not(:disabled), .branch-btn:hover:not(:disabled) { color: var(--ink); background: var(--surface); }
+.msg-mini-btn:focus-visible, .branch-btn:focus-visible { outline: 1px solid var(--accent); outline-offset: 1px; }
+.msg-mini-btn:disabled, .branch-btn:disabled { opacity: .36; cursor: default; }
+.branch-nav { display: inline-flex; align-items: center; gap: 1px; font-size: 11.5px; color: var(--muted-2); font-variant-numeric: tabular-nums; }
+.branch-count { min-width: 28px; padding: 0 3px; text-align: center; user-select: none; }
+.branch-btn { width: 21px; height: 21px; }
+.msg-user-editor {
+  width: min(560px, 76vw); background: var(--surface);
+  border: 1px solid var(--line-strong); border-radius: 16px;
+  padding: 10px 12px 9px; display: flex; flex-direction: column; gap: 8px;
+  box-shadow: var(--shadow-md);
+}
+.msg-edit-input {
+  width: 100%; min-height: 68px; resize: vertical;
+  border: 0; outline: none; background: transparent;
+  color: var(--ink); font: inherit; font-size: 15px; line-height: 1.6;
+}
+.msg-edit-actions { display: flex; align-items: center; justify-content: flex-end; gap: 6px; }
+.msg-edit-hint { margin-right: auto; font-size: 11.5px; color: var(--muted-2); }
 .msg-user .bubble .attach-line { margin-top: 9px; padding-top: 9px; border-top: 1px solid var(--accent-soft-2); font-size: 12px; display: flex; flex-direction: column; gap: 6px; align-items: flex-start; }
 .msg-user .bubble .attach-line span { display: inline-flex; align-items: center; gap: 4px; color: var(--ink-2); }
 .bubble-image { display: block; max-width: 260px; max-height: 240px; object-fit: cover; border-radius: 10px; margin-top: 8px; }
@@ -1821,7 +1851,8 @@ html[data-theme="dark"] .cuti-wordmark-svg.is-orbit .cuti-orbit-line { opacity: 
   .home-title { font-size: 28px; }
   .suggestion-grid { grid-template-columns: 1fr; }
   .chat-inner { padding: 24px 14px 26px; gap: 28px; }
-  .msg-user .bubble { max-width: 94%; }
+  .msg-user-stack { max-width: 94%; }
+  .msg-user-editor { width: min(460px, 88vw); }
   .msg-actions { visibility: visible; }
   .chat-composer-area { padding: 12px 12px 14px; }
   .composer { padding: 12px 12px 9px; border-radius: 18px; }

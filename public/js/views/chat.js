@@ -181,6 +181,7 @@ export async function mountChat(ctx, id) {
   let userScrollHoldUntil = 0;
   let lastScrollTop = 0;
   let liveParts = emptyLiveParts();
+  let branchBusy = false;
   const procOpen = new Map();
   const reasonOpen = new Map();
   const stepOpen = new Set();
@@ -293,7 +294,8 @@ export async function mountChat(ctx, id) {
       procOpen,
       reasonOpen,
       stepOpen,
-      key: msg.id
+      key: msg.id,
+      streaming
     })).join('');
     liveEl = null;
     if (live) {
@@ -331,6 +333,21 @@ export async function mountChat(ctx, id) {
         name: btn.dataset.fileName || '',
         size: Number(btn.dataset.fileSize) || 0
       }));
+    });
+    root.querySelectorAll('[data-fork-msg]').forEach((btn) => {
+      if (btn.dataset.bound) return;
+      btn.dataset.bound = '1';
+      btn.addEventListener('click', () => forkFromMessage(btn.dataset.forkMsg));
+    });
+    root.querySelectorAll('[data-revert-msg]').forEach((btn) => {
+      if (btn.dataset.bound) return;
+      btn.dataset.bound = '1';
+      btn.addEventListener('click', () => beginRevert(btn.dataset.revertMsg, btn));
+    });
+    root.querySelectorAll('[data-branch-msg]').forEach((btn) => {
+      if (btn.dataset.bound) return;
+      btn.dataset.bound = '1';
+      btn.addEventListener('click', () => switchBranch(btn.dataset.branchMsg, Number(btn.dataset.branchDir) || 1));
     });
     root.querySelectorAll('[data-proc]').forEach((details) => {
       if (details.dataset.bound) return;
@@ -645,7 +662,154 @@ export async function mountChat(ctx, id) {
     unsubscribeRun = subscribeChatRun(conversation.id, onRunEvent);
   }
 
-  function finishRun(donePayload) {
+  /* ------------------------------ fork / revert --------------------------- */
+
+  function canBranchAct() {
+    return !destroyed && !streaming && !branchBusy && !getChatRun(conversation.id);
+  }
+
+  async function forkFromMessage(messageId) {
+    if (!canBranchAct()) return;
+    branchBusy = true;
+    try {
+      const data = await api(`/api/conversations/${conversation.id}/fork`, {
+        method: 'POST',
+        body: { messageId }
+      });
+      if (destroyed) return;
+      const forked = data.conversation;
+      ctx.refreshHistory();
+      toast('已创建 Fork 对话，原工作区已复制', { type: 'success' });
+      ctx.navigate(`#/chat/${forked.id}`);
+    } catch (err) {
+      toast(err.message || 'Fork 失败', { type: 'error' });
+    } finally {
+      branchBusy = false;
+    }
+  }
+
+  async function switchBranch(messageId, direction) {
+    if (!canBranchAct()) return;
+    branchBusy = true;
+    try {
+      const data = await api(`/api/conversations/${conversation.id}/branches/switch`, {
+        method: 'POST',
+        body: { messageId, direction }
+      });
+      if (destroyed) return;
+      conversation = data.conversation;
+      state.currentConversation = conversation;
+      updateChatTopbar();
+      renderMessages();
+      stickToBottom = true;
+      requestAnimationFrame(() => scrollToBottom(true));
+    } catch (err) {
+      toast(err.message || '切换分支失败', { type: 'error' });
+    } finally {
+      branchBusy = false;
+    }
+  }
+
+  function beginRevert(messageId, btn) {
+    if (!canBranchAct()) return;
+    const msg = conversation.messages.find((m) => m.id === messageId && m.role === 'user');
+    if (!msg) return;
+    const stack = btn.closest('.msg-user')?.querySelector('.msg-user-stack');
+    if (!stack || stack.querySelector('.msg-user-editor')) return;
+    const bubble = stack.querySelector('.bubble');
+    const foot = stack.querySelector('.msg-user-foot');
+    const editor = document.createElement('div');
+    editor.className = 'msg-user-editor';
+    editor.innerHTML = `<textarea class="msg-edit-input" data-revert-input rows="3" aria-label="修改问题">${esc(msg.content || '')}</textarea>
+      <div class="msg-edit-actions">
+        ${Array.isArray(msg.attachments) && msg.attachments.length ? `<span class="msg-edit-hint">保留原附件</span>` : ''}
+        <button class="btn btn-outline btn-sm" type="button" data-revert-cancel>取消</button>
+        <button class="btn btn-sm" type="button" data-revert-submit>${icon('arrow-up', 13)}发送</button>
+      </div>`;
+    if (bubble) bubble.style.display = 'none';
+    if (foot) foot.style.display = 'none';
+    stack.appendChild(editor);
+    const input = editor.querySelector('[data-revert-input]');
+    const autoGrow = () => {
+      input.style.height = 'auto';
+      input.style.height = `${Math.min(240, input.scrollHeight)}px`;
+    };
+    const close = () => {
+      editor.remove();
+      if (bubble) bubble.style.display = '';
+      if (foot) foot.style.display = '';
+    };
+    const submit = () => {
+      const next = input.value.trim();
+      if (!next) { toast('问题不能为空', { type: 'error' }); input.focus(); return; }
+      if (next === String(msg.content || '').trim()) { toast('问题没有修改', { type: 'default' }); input.focus(); return; }
+      revertMessage(msg, next);
+    };
+    editor.querySelector('[data-revert-cancel]')?.addEventListener('click', close);
+    editor.querySelector('[data-revert-submit]')?.addEventListener('click', submit);
+    input.addEventListener('input', autoGrow);
+    input.addEventListener('keydown', (event) => {
+      if (event.key === 'Escape') { event.preventDefault(); close(); return; }
+      if (event.key === 'Enter' && (event.ctrlKey || event.metaKey) && !event.isComposing) {
+        event.preventDefault();
+        submit();
+      }
+    });
+    input.focus();
+    input.setSelectionRange(input.value.length, input.value.length);
+    autoGrow();
+  }
+
+  function revertMessage(msg, newContent) {
+    if (!canBranchAct()) return;
+    const index = conversation.messages.findIndex((m) => m.id === msg.id);
+    if (index < 0) return;
+    const oldInfo = conversation.branchInfo?.[msg.id];
+    const total = (oldInfo?.total || 1) + 1;
+    const localUser = {
+      id: `local-${uid()}`,
+      role: 'user',
+      content: newContent,
+      attachments: Array.isArray(msg.attachments) ? msg.attachments : [],
+      ts: new Date().toISOString()
+    };
+    conversation.messages = [...conversation.messages.slice(0, index), localUser];
+    conversation.branchInfo = {
+      ...(conversation.branchInfo || {}),
+      [localUser.id]: { index: total, total }
+    };
+    live = createLiveState(conversation, newContent);
+    liveEl = null;
+    procOpen.delete('live');
+    for (const key of [...reasonOpen.keys()]) {
+      if (String(key).startsWith('live:')) reasonOpen.delete(key);
+    }
+    streaming = true;
+    state.streaming = true;
+    composer.setStreaming(true);
+    updateChatTopbar();
+    renderMessages();
+    stickToBottom = true;
+    requestAnimationFrame(() => scrollToBottom(true));
+    startChatRun({
+      conversation,
+      live,
+      body: {
+        conversationId: conversation.id,
+        message: newContent,
+        attachments: localUser.attachments,
+        providerId: composer.providerId,
+        model: composer.model,
+        pluginIds: composer.getPluginIds(),
+        thinkingLevel: composer.thinking,
+        revertMessageId: msg.id
+      }
+    });
+    unsubscribeRun?.();
+    unsubscribeRun = subscribeChatRun(conversation.id, onRunEvent);
+  }
+
+  async function finishRun(donePayload) {
     if (!donePayload?.message) {
       finishEnded({ message: '连接意外中断，请重试。' });
       return;
@@ -658,11 +822,21 @@ export async function mountChat(ctx, id) {
     for (const key of [...reasonOpen.keys()]) {
       if (String(key).startsWith('live:')) reasonOpen.delete(key);
     }
-    if (!conversation.messages.some((msg) => msg.id === donePayload.message.id)) {
+    // 拉取服务端最新对话，同步真实消息 ID 与分支信息（revert 后本地是临时消息）。
+    let latest = null;
+    try {
+      const data = await api(`/api/conversations/${conversation.id}`);
+      latest = data?.conversation || null;
+    } catch { /* 拉取失败时保留本地状态 */ }
+    if (destroyed) return;
+    if (latest) {
+      conversation = latest;
+      state.currentConversation = conversation;
+    } else if (!conversation.messages.some((msg) => msg.id === donePayload.message.id)) {
       conversation.messages.push(donePayload.message);
     }
     conversation.title = donePayload.conversation?.title || conversation.title;
-    conversation.updatedAt = donePayload.conversation?.updatedAt || new Date().toISOString();
+    conversation.updatedAt = donePayload.conversation?.updatedAt || conversation.updatedAt || new Date().toISOString();
     if (donePayload.aborted) toast('已停止生成', { type: 'default' });
     live = null;
     liveEl = null;
@@ -1090,8 +1264,24 @@ function renderMessage(msg, isLive = false, ui = {}) {
       }
       return `<span>${icon('paperclip', 12)} ${esc(att.name)}${att.size ? ` · ${fmtBytes(att.size)}` : ''}</span>`;
     }).join('')}</div>` : '';
-    return `<div class="msg msg-user">
-      <div class="bubble">${esc(msg.content || '')}${attachmentHtml}</div>
+    const branch = state.currentConversation?.branchInfo?.[msg.id];
+    const busy = Boolean(ui.streaming);
+    const branchHtml = branch && branch.total > 1 ? `<div class="branch-nav" data-branch-nav="${esc(msg.id)}">
+      <span class="branch-count" title="当前分支 / 分支总数">${branch.index}/${branch.total}</span>
+      <button class="branch-btn" type="button" data-branch-msg="${esc(msg.id)}" data-branch-dir="-1" title="上一个分支" aria-label="上一个分支" ${busy || branch.index <= 1 ? 'disabled' : ''}>${icon('chevron-left', 13)}</button>
+      <button class="branch-btn" type="button" data-branch-msg="${esc(msg.id)}" data-branch-dir="1" title="下一个分支" aria-label="下一个分支" ${busy || branch.index >= branch.total ? 'disabled' : ''}>${icon('chevron-right', 13)}</button>
+    </div>` : '';
+    return `<div class="msg msg-user" data-message="${esc(msg.id)}">
+      <div class="msg-user-stack">
+        <div class="bubble">${esc(msg.content || '')}${attachmentHtml}</div>
+        <div class="msg-user-foot">
+          <div class="msg-user-tools">
+            <button class="msg-mini-btn" type="button" data-fork-msg="${esc(msg.id)}" title="Fork 新对话（复制工作区与此前对话）" aria-label="Fork 新对话" ${busy ? 'disabled' : ''}>${icon('fork', 14)}</button>
+            <button class="msg-mini-btn" type="button" data-revert-msg="${esc(msg.id)}" title="修改此问题（创建对话分支）" aria-label="修改此问题" ${busy ? 'disabled' : ''}>${icon('revert', 14)}</button>
+          </div>
+          ${branchHtml}
+        </div>
+      </div>
     </div>`;
   }
 

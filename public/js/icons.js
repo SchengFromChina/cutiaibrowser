@@ -58,6 +58,8 @@ const paths = {
   pause: '<path d="M7 4h4v16H7zM14 4h4v16h-4z"/>',
   more: '<path d="M5 12h1M12 12h1M19 12h1" stroke-width="3"/>',
   edit: '<path d="M4 20h4L20 8l-4-4L4 16zM13 7l4 4"/>',
+  fork: '<circle cx="6" cy="4" r="2"/><circle cx="6" cy="20" r="2"/><circle cx="18" cy="8" r="2"/><path d="M6 6v12M18 10c0 4-5 4-12 4"/>',
+  revert: '<path d="M9 14L4 9l5-5"/><path d="M4 9h10a6 6 0 0 1 0 12h-3"/>',
   link: '<path d="M10 13a5 5 0 0 0 7 0l2-2a5 5 0 0 0-7-7l-1 1M14 11a5 5 0 0 0-7 0l-2 2a5 5 0 0 0 7 7l1-1"/>',
   history: '<path d="M3 12a9 9 0 1 0 3-6.7M3 4v5h5M12 7v5l4 2"/>',
   search: '<rect x="3" y="3" width="12" height="12"/><path d="M15 15l6 6"/>',

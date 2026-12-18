@@ -26,7 +26,8 @@ import {
   getTasks, createTask, updateTask, deleteTask, taskRunNow,
   getNotifications, markNotificationsRead, removeNotification, addNotification, setLastDigest,
   usageSummary, getDecks, addDeck, deleteDeck, getResearchList, deleteResearch,
-  workspaceDirFor, getProvider, defaultPluginIds, readStats, clearAllConversations
+  workspaceDirFor, getProvider, defaultPluginIds, readStats, clearAllConversations,
+  branchInfoForConversation, forkConversation, switchConversationBranch
 } from './lib/store.js';
 import {
   mimeType, readJsonBody, sendJson, SSE, uid, safeName, now, dayKey, resolveWithin, truncate
@@ -348,9 +349,9 @@ function serveStatic(req, res, url) {
 
 function publicConversation(conversation) {
   if (!conversation) return conversation;
-  // 历史检索归档只在服务端使用，不随对话详情下发给浏览器。
-  const { contextArchive, ...rest } = conversation;
-  return rest;
+  // 历史检索归档与完整分支树只在服务端使用，不随对话详情下发给浏览器。
+  const { contextArchive, branchTree, branchInfo, ...rest } = conversation;
+  return { ...rest, branchInfo: branchInfoForConversation(conversation) };
 }
 
 async function handleApi(req, res, url) {
@@ -485,6 +486,34 @@ async function handleApi(req, res, url) {
     }
   }
 
+  const forkMatch = pathname.match(/^\/api\/conversations\/([^/]+)\/fork$/);
+  if (method === 'POST' && forkMatch) {
+    const id = decodeURIComponent(forkMatch[1]);
+    const body = await readJsonBody(req);
+    const active = chatRuns.get(id);
+    if (active?.status === 'running') throw httpError(409, '对话正在生成中，请稍后再 Fork');
+    const result = forkConversation(id, { messageId: body.messageId });
+    if (result.error === 'not_found') throw httpError(404, '对话不存在');
+    if (result.error === 'message_not_found') throw httpError(404, '要 Fork 的消息不存在');
+    sendJson(res, 201, { conversation: publicConversation(result.conversation) });
+    return;
+  }
+
+  const branchSwitchMatch = pathname.match(/^\/api\/conversations\/([^/]+)\/branches\/switch$/);
+  if (method === 'POST' && branchSwitchMatch) {
+    const id = decodeURIComponent(branchSwitchMatch[1]);
+    const body = await readJsonBody(req);
+    const active = chatRuns.get(id);
+    if (active?.status === 'running') throw httpError(409, '对话正在生成中，请稍后再切换分支');
+    const result = switchConversationBranch(id, { messageId: body.messageId, direction: body.direction });
+    if (result.error === 'not_found') throw httpError(404, '对话不存在');
+    if (result.error === 'message_not_found') throw httpError(404, '分支消息不存在');
+    if (result.error === 'message_not_on_branch') throw httpError(409, '该消息不在当前分支上');
+    if (result.error === 'no_more_branches') throw httpError(400, '没有更多分支');
+    sendJson(res, 200, { conversation: publicConversation(result.conversation) });
+    return;
+  }
+
   const uploadMatch = pathname.match(/^\/api\/conversations\/([^/]+)\/upload$/);
   if (method === 'POST' && uploadMatch) {
     const id = decodeURIComponent(uploadMatch[1]);
@@ -503,6 +532,14 @@ async function handleApi(req, res, url) {
     if (!body.message || !String(body.message).trim()) throw httpError(400, '消息不能为空');
     const existing = chatRuns.get(conversation.id);
     if (existing?.status === 'running') throw httpError(409, '该对话正在生成中，请等待或停止当前回复');
+    if (body.revertMessageId) {
+      // Revert：保留被修改消息之前的上下文，在其父节点下创建新的用户消息分支。
+      // 旧分支的消息仍保存在 branchTree 中，可通过分支导航切回。
+      const revertId = String(body.revertMessageId);
+      const index = conversation.messages.findIndex((m) => m.id === revertId && m.role === 'user');
+      if (index < 0) throw httpError(404, '要修改的问题不存在或已不在当前分支');
+      conversation.messages = conversation.messages.slice(0, index);
+    }
     const run = createChatRun({ conversation, body });
     // 先挂上当前 SSE，再启动生成，避免错过最早的 start 事件。
     attachChatRun(res, run);
